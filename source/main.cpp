@@ -512,6 +512,42 @@ static void splash(void) {
 	for (int i = 16; i >= 0; i--) { setScreenFade(-i); swiWaitForVBlank(); swiWaitForVBlank(); }
 }
 
+// ---------------------------------------------------------------- the "playing" marker
+
+// When a game exits, the DSi loads this menu again from the very start, and
+// nothing the menu had in memory is still there. So, to tell "a game just
+// exited" apart from "the DSi was just switched on", the menu leaves a small
+// file on the SD card right before it starts a game, and looks for it (and
+// deletes it) when it starts up. When the file is there, the menu skips the
+// splash and fades in from white instead (see "return from a game" below).
+// One known limit: if the DSi is switched off in the middle of a game, the
+// file is still there, so the next time it is switched on the menu also
+// skips the splash and fades in from white, once. That is fine.
+static const char* PLAYING_MARKER_FILE = "playing.txt";
+
+// Leaves the marker file on the SD card, just before a game starts.
+static void noteGameStarting(void) {
+	std::string path = zjPath(PLAYING_MARKER_FILE);
+	FILE* file = fopen(path.c_str(), "w");
+	if (file == nullptr) {
+		return;   // could not write it: the menu just shows its splash next time
+	}
+	fputs("A game was started from Zach Jake Menu.\n", file);
+	fclose(file);
+}
+
+// True if a game was started and has now exited. It deletes the marker file,
+// so this is true only once for each game played.
+static bool cameBackFromGame(void) {
+	std::string path = zjPath(PLAYING_MARKER_FILE);
+	struct stat info;
+	if (stat(path.c_str(), &info) != 0) {
+		return false;
+	}
+	remove(path.c_str());
+	return true;
+}
+
 // ---------------------------------------------------------------- launch
 
 // Starting a game is a short animation (docs/feel.md, "2. Launch"), counted in
@@ -530,7 +566,8 @@ static const int LAUNCH_CANCEL_FADE_FRAMES = 8;
 // ...and if the game could not be started, they fade back from white this
 // quickly before the message saying why shows up.
 static const int LAUNCH_FAIL_FADE_FRAMES = 12;
-// When the menu opens it fades in from black over 16 frames.
+// When the DSi is switched on, the menu fades in from black over 16 frames
+// after the splash.
 static const int MENU_FADE_IN_FRAMES = 16;
 
 // Frames since A or PLAY was pressed, or -1 when no game is being started.
@@ -573,9 +610,14 @@ static void finishLaunch(void) {
 	// during the launch (the D-pad and touch are ignored), so this is still the
 	// game that was picked. launchGame saves it and the tab first, so the menu
 	// comes back to it, and only returns if the game could not be started.
+	// The marker file goes on the SD card before any of that, so when the game
+	// exits, the menu knows it is coming back from it.
 	std::string error;
+	noteGameStarting();
 	launchGame(*current(), error);
-	// still here, so it failed: fade back from white, and say why after that
+	// Still here, so it failed. The game never ran, so take the marker away
+	// again. Then fade back from white, and say why after that.
+	remove(zjPath(PLAYING_MARKER_FILE).c_str());
 	launchError = error;
 	callOffLaunch(LAUNCH_FAIL_FADE_FRAMES);
 }
@@ -590,6 +632,62 @@ static void showLaunchError(void) {
 	popup("Couldn't start", launchError);
 	bottomRedraw();
 	launchError.clear();
+}
+
+// ---------------------------------------------------------------- return from a game
+
+// Coming back from a game is a short animation too (docs/feel.md, "3. Return
+// from a game"). There is no splash: both screens start white, with the wheel
+// already on the saved game. It is counted in frames from the start of the
+// fade from white.
+// Before the fade starts, the menu runs this many frames under full white.
+// The top screen loads one game icon per frame (9 tiles) and the bottom screen
+// paints one list row per frame, so without this wait the fade would show
+// icons and rows popping in.
+static const int RETURN_WARMUP_FRAMES = 10;
+// - Frames 0 to 24: both screens fade from white to normal, ease-out. The
+//   gondolas get a gentle swing as the fade starts.
+static const int RETURN_FADE_FRAMES = 24;
+// - Frames 8 to 20: the selected tile grows from 0.9 to full size with
+//   ease-out back (scene.cpp holds its length, 12 frames).
+static const int RETURN_POP_START = 8;
+
+// True while the return animation still has something left to start.
+static bool returnRunning = false;
+// Frames since the fade from white started. It starts at -RETURN_WARMUP_FRAMES
+// (during the wait under full white), so it reaches 0 when the fade starts.
+static int returnFrame = 0;
+
+// Moves the return animation forward by one frame, and starts its parts on time.
+static void stepReturn(void) {
+	if (!returnRunning) {
+		return;
+	}
+	returnFrame = returnFrame + 1;
+	if (returnFrame == 0) {
+		tweenStart(screenFade, 4096, 0, RETURN_FADE_FRAMES, EASE_OUT_CUBIC);
+		sceneSwingGondolas();
+	}
+	if (returnFrame == RETURN_POP_START) {
+		sceneTilePop();
+		// that was the last part: the rest plays out by itself
+		returnRunning = false;
+	}
+}
+
+// Ends the return animation at once, for a launch that starts before it is
+// over: the tile is sent on its way to full size, and if the screens are still
+// parked on white, they start fading from it. (The launch then fades them
+// back to white itself.)
+static void endReturn(void) {
+	if (!returnRunning) {
+		return;
+	}
+	if (returnFrame < 0) {
+		tweenStart(screenFade, 4096, 0, RETURN_FADE_FRAMES, EASE_OUT_CUBIC);
+	}
+	sceneTilePop();
+	returnRunning = false;
 }
 
 // ---------------------------------------------------------------- actions
@@ -612,6 +710,8 @@ static void startSelectedGame(void) {
 	if (!launchError.empty()) {
 		return;
 	}
+	// the menu is still coming back from the last game: finish that first
+	endReturn();
 	bottomPressButton(TAP_PLAY);
 	sceneTileDip();
 	launchFrame = 0;
@@ -642,8 +742,8 @@ static void openSettings(void) {
 // After a tab change, the wheel starts 1.5 games to the side and turns onto the
 // selected game over 18 frames (0.3 seconds), so the new set of games slides in.
 static const int TAB_SPIN_FRAMES = 18;
-// When the menu opens, the wheel starts 3 games to the side and turns into
-// place over 36 frames (0.6 seconds).
+// When the DSi is switched on, the wheel starts 3 games to the side and turns
+// into place over 36 frames (0.6 seconds).
 static const int START_SPIN_FRAMES = 36;
 
 // Switches to tab number 'newTab' (counted from the left, starting at 0).
@@ -696,6 +796,13 @@ int main(int argc, char** argv) {
 	// Tapping POWER while in the menu goes back to the DSi system menu
 	pmClearResetJumpTarget();
 
+	// Both screens start white. The DSi shows white screens while it loads the
+	// menu, and the menu cannot tell yet whether a game just exited (it has to
+	// read the SD card first). If one did, the screens must stay white until
+	// the menu fades in, with no dark flicker in between. If not, the splash
+	// below starts from black by itself.
+	setScreenFade(16);
+
 	gfxInit();
 	sceneInit();
 	bottomInit();
@@ -717,21 +824,42 @@ int main(int argc, char** argv) {
 	else if (argc > 0 && argv[0] && (strstr(argv[0], "zachjake") || strstr(argv[0], "ZACHJAKE"))) setReturnFile(argv[0]);
 	if (isDSiMode()) setCpuClock(settings.fastCpu);
 
-	splash();
+	// Did a game just exit? Then there is no splash: both screens stay white
+	// while the menu gets ready. (The "finding games" picture is still painted
+	// during the scan, but nobody sees it under the white.)
+	bool returning = cameBackFromGame();
+	if (!returning) {
+		splash();
+	}
 	emulatorsInit();
 	tabIdx = settings.lastTab;
 	rescan();
 
-	// Go from the splash picture to the menu: fade to black, uncover the 3D scene
-	// and the bottom screen's tabs and list, and let the main loop below fade back in.
-	for (int level = 0; level <= 16; level++) {
-		setScreenFade(-level);
-		swiWaitForVBlank();
+	if (returning) {
+		// Coming back from a game: uncover the 3D scene and the bottom screen's
+		// tabs and list under the white, put the wheel on the saved game, and let
+		// the main loop below run the return animation.
+		showMenuAgain();
+		tweenSet(screenFade, 4096);
+		sceneArrive(visible, sel);
+		returnRunning = true;
+		returnFrame = -RETURN_WARMUP_FRAMES;
+		// A button still held from quitting the game (START, A) must not count as
+		// a new press in the menu, so read the buttons once now. The main loop
+		// then only sees presses that start after this.
+		scanKeys();
+	} else {
+		// Go from the splash picture to the menu: fade to black, uncover the 3D scene
+		// and the bottom screen's tabs and list, and let the main loop below fade back in.
+		for (int level = 0; level <= 16; level++) {
+			setScreenFade(-level);
+			swiWaitForVBlank();
+		}
+		showMenuAgain();
+		tweenStart(screenFade, -4096, 0, MENU_FADE_IN_FRAMES, LINEAR);
+		// start the wheel 3 games to the side, so it spins into place
+		sceneSpinIn(sel, -6, START_SPIN_FRAMES);
 	}
-	showMenuAgain();
-	tweenStart(screenFade, -4096, 0, MENU_FADE_IN_FRAMES, LINEAR);
-	// start the wheel 3 games to the side, so it spins into place
-	sceneSpinIn(sel, -6, START_SPIN_FRAMES);
 	irqSet(IRQ_VBLANK, onScreenRefresh);
 	u32 lastRefreshCount = refreshCount;
 
@@ -823,6 +951,7 @@ int main(int argc, char** argv) {
 			bottomStep(tabIdx, sel, visible.size());
 			tweenStep(screenFade);
 			stepLaunch();
+			stepReturn();
 		}
 
 		// ---- top screen: draw the 3D scene fresh

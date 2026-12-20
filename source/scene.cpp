@@ -14,7 +14,7 @@
 // - Time is counted in frames. There are 60 frames in a second.
 //
 // The wheel's turn, the tiles growing and shrinking, and the selected tile's
-// launch moves are tweens from ease.h.
+// launch and return moves are tweens from ease.h.
 // Their timings come from docs/feel.md.
 #include "scene.h"
 #include <nds.h>
@@ -126,6 +126,7 @@ static const int SWING_STILL = DEGREES(0.2);
 // Launch frames 0 to 6: the tile dips away from the camera and shrinks to 0.95.
 // The dip is quick and eases out, so the press shows at once.
 static const int DIP_FRAMES = 6;
+// For each 4096 of dip (one "launch dip"):
 static const int DIP_SHRINK = UNITS(0.05);   // taken off the size: 1.7 becomes about 1.6
 static const int DIP_DEPTH = UNITS(0.4);     // how far it moves away from the camera
 // Launch frames 6 to 36: the tile flies at the camera, slow at first, then fast.
@@ -137,6 +138,17 @@ static const int FLY_GROWTH = UNITS(2.2);
 static const int FLY_FORWARD = UNITS(4.5);
 // A launch that is called off: the tile goes back to its place and size this quickly.
 static const int HOME_FRAMES = 8;
+
+// The selected tile's moves when coming back from a game (docs/feel.md,
+// "3. Return from a game"). main.cpp says when each one starts.
+// The tile starts at 0.9 of its size and 0.8 units further away: two launch
+// dips deep (2 x 0.05 off the size, 2 x 0.4 units back).
+static const int ARRIVE_DIP = UNITS(2);
+// Return frames 8 to 20: it grows to full size with ease-out back.
+static const int ARRIVE_POP_FRAMES = 12;
+// The gondolas get a gentle swing: they start tilted 3 degrees and swing
+// out and die down by themselves.
+static const int ARRIVE_SWING = DEGREES(3);
 
 // Stars and fireworks
 static const int STAR_COUNT = 36;
@@ -195,9 +207,15 @@ static TilePop tilePops[TILE_POP_COUNT];
 // The game number of the selected game, or -1 when the tab is empty.
 static int selectedGame = -1;
 
-// How far along the selected tile's two launch moves are: 0 = not at all,
-// 4096 = all the way. Both sit on 0 when no game is being started.
-static Tween launchDip;
+// How far the selected tile is dipped away from the camera:
+// 0 = not at all (its normal place and size),
+// 4096 = the launch dip (0.95 of its size, 0.4 units back),
+// 8192 = the start of the return from a game (0.9 of its size, 0.8 units back).
+// It goes a little below 0 for a moment while the tile grows back from the
+// return start, because that grow shoots past the end.
+static Tween tileDip;
+// How far along the selected tile's fly at the camera is: 0 = not at all,
+// 4096 = all the way. It sits on 0 when no game is being started.
 static Tween launchFly;
 
 // Frames since the menu started. Every animation is worked out from this.
@@ -675,8 +693,9 @@ static void drawTiles(const std::vector<int>& visibleGames) {
 	// whole-number list position nearest to it
 	int wheelPos = tweenValue(wheelTween);
 	int nearest = (wheelPos + UNITS(0.5)) >> 12;
-	// how far along the selected tile's launch moves are (both 0 when no game is starting)
-	int dip = tweenValue(launchDip);
+	// how far the selected tile is dipped back and flown forward (both 0 when
+	// no game is starting and the menu is not coming back from one)
+	int dip = tweenValue(tileDip);
 	int fly = tweenValue(launchFly);
 
 	for (int step = -TILES_EACH_SIDE; step <= TILES_EACH_SIDE; step++) {
@@ -732,7 +751,9 @@ static void drawTiles(const std::vector<int>& visibleGames) {
 		int sway = mulf32(wave(ANGLE_PER_FRAME(1.7), index * RADIANS(1)), RADIANS(0.04));
 		int swingAngle = gondolaSwing + mulf32(sway, UNITS(1) - shown);
 
-		// Step 6: while a game is starting, the selected tile makes its launch moves.
+		// Step 6: while a game is starting, the selected tile makes its launch
+		// moves. Coming back from a game, it uses the dip too, to grow back from
+		// a little small and a little far away.
 		if (gameNumber == selectedGame && (dip != 0 || fly != 0)) {
 			// the dip: a little smaller, and a little away from the camera
 			size = size - mulf32(size, mulf32(dip, DIP_SHRINK));
@@ -1025,8 +1046,8 @@ void sceneStep(const std::vector<int>& visibleGames, int selectedIndex, bool hel
 		}
 	}
 
-	// Step 4: the selected tile's launch moves.
-	tweenStep(launchDip);
+	// Step 4: the selected tile's launch and return moves.
+	tweenStep(tileDip);
 	tweenStep(launchFly);
 
 	// Step 5: the fireworks.
@@ -1036,7 +1057,7 @@ void sceneStep(const std::vector<int>& visibleGames, int selectedIndex, bool hel
 // The launch moves start from wherever the tile is right now, so nothing jumps
 // when a launch starts while the tile is still going home from one called off.
 void sceneTileDip(void) {
-	tweenAim(launchDip, UNITS(1), DIP_FRAMES, EASE_OUT_CUBIC);
+	tweenAim(tileDip, UNITS(1), DIP_FRAMES, EASE_OUT_CUBIC);
 }
 
 void sceneTileFly(void) {
@@ -1044,8 +1065,50 @@ void sceneTileFly(void) {
 }
 
 void sceneTileHome(void) {
-	tweenAim(launchDip, 0, HOME_FRAMES, EASE_OUT_CUBIC);
+	tweenAim(tileDip, 0, HOME_FRAMES, EASE_OUT_CUBIC);
 	tweenAim(launchFly, 0, HOME_FRAMES, EASE_OUT_CUBIC);
+}
+
+void sceneArrive(const std::vector<int>& visibleGames, int selectedIndex) {
+	int gameCount = visibleGames.size();
+
+	// Step 1: the wheel stands still on the selected game (the same spot
+	// sceneStep aims for), and nothing is swinging.
+	int target = 0;
+	if (gameCount > 0) {
+		target = selectedIndex << 12;
+	}
+	wheelTarget = target;
+	tweenSet(wheelTween, target);
+	wheelPhase = WHEEL_RESTING;
+	wheelTurnLastFrame = 0;
+	gondolaSwing = 0;
+	gondolaSwingSpeed = 0;
+
+	// Step 2: no tile is growing or shrinking. The selected game's tile is
+	// already fully selected, and selectedGame says so, so sceneStep does not
+	// see a new selection and grow it again.
+	for (int i = 0; i < TILE_POP_COUNT; i++) {
+		tilePops[i].gameNumber = -1;
+	}
+	selectedGame = -1;
+	if (gameCount > 0) {
+		selectedGame = visibleGames[selectedIndex];
+		tilePops[0].gameNumber = selectedGame;
+		tweenSet(tilePops[0].amount, UNITS(1));
+	}
+
+	// Step 3: the selected tile starts a little small and a little far away.
+	tweenSet(tileDip, ARRIVE_DIP);
+}
+
+void sceneTilePop(void) {
+	tweenAim(tileDip, 0, ARRIVE_POP_FRAMES, EASE_OUT_BACK);
+}
+
+void sceneSwingGondolas(void) {
+	gondolaSwing = ARRIVE_SWING;
+	gondolaSwingSpeed = 0;
 }
 
 // ---------------------------------------------------------------- one frame

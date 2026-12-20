@@ -1,6 +1,6 @@
 # Progress
 
-Where the redesign stands. Read this after `CLAUDE.md` and `REDESIGN-SPEC.md`.
+Where the redesign stands. Read this after `CLAUDE.md` and `REDESIGN-SPEC.md`. Then read `docs/feel.md`: the timing rules for everything that moves.
 
 ## Done
 
@@ -11,11 +11,15 @@ Where the redesign stands. Read this after `CLAUDE.md` and `REDESIGN-SPEC.md`.
 - Spec step 4: text over the scene (header, clock, battery, title, system pill, favorite star, counter, arrows).
 - Spec step 5: the bottom screen (sliding tab pill, game list with a sliding pulsing bar and smooth scrolling, hopping icon, FAVE / MENU / PLAY buttons that shrink when pressed, slow stripes, touch).
 - The list wraps around: left on the first game goes to the last one, right on the last goes to the first. With 8 or more games the wheel takes the short way round.
-- Launching a game and returning to the menu still work, with the same game selected on return (tested with the hello world test app, started by A, by the PLAY button and by tapping the selected row).
+- The feel round (`docs/feel.md`), in three parts:
+  - The selection move: the wheel turns one slot in 12 frames, goes a touch past and settles. Holding the D-pad spins it steadily. The selected tile pops, the gondolas swing like pendulums, and the bottom screen's highlight slides in 7 frames.
+  - The launch: the tile dips, flies at the camera, both screens fade to white, then the game starts. B calls it off before the screens are white.
+  - The return from a game: no splash, fade in from white with the same game selected, the tile pops in.
+- Launching a game and returning to the menu still work, with the same game selected on return (tested with the hello world test app, started by A, by the PLAY button and by tapping the selected row; a game with no emulator shows "Couldn't start" after the screens fade back).
 
 ## Not done
 
-- Step 6: splash, launch animation, return fade. Right now there is only v1's splash and a simple fade into the menu.
+- Step 6: only the splash is left. Right now a power-on shows v1's splash and a simple fade from black into the menu. The screens are white when the splash starts (see "Changes after testing" in `docs/feel.md`), so the new splash should start from white.
 - Step 7: Big Picture skin, skin switching, folding the settings screen in. v1's six color themes still exist, but now they only color the old screens: settings, popups, the splash and the "finding games" screen.
 - Step 8: sounds.
 - Step 9: `README.md`. It still describes v1 (old screenshot, old D-pad controls).
@@ -26,7 +30,8 @@ Where the redesign stands. Read this after `CLAUDE.md` and `REDESIGN-SPEC.md`.
 - `source/scene.cpp`: everything the 3D chip draws on the top screen.
 - `source/bottom.cpp`: everything on the bottom screen. Its header comment explains the layers.
 - `source/gfx.cpp`: screen setup and 2D drawing onto "canvases" (top text layer, bottom screen, a 32x32 scratch canvas for icons, a 256x32 one for list rows).
-- `source/main.cpp`: game list, tabs, buttons and touch, top screen text, the v1 settings screen and popups.
+- `source/main.cpp`: game list, tabs, buttons and touch, top screen text, the launch and return timelines, the v1 settings screen and popups.
+- `source/ease.cpp`: the easing curves and the small tween that every timed move uses.
 - Untouched: `launch.cpp`, `library.cpp`, `nds_loader_arm9.c`, `bootloader/`, `bootstub/`, fonts.
 
 ## Changed from the spec, and why
@@ -50,7 +55,9 @@ Bottom screen (step 5):
 - **The bar covers the dim panel it slides over.** In the prototype the panel shows through for those few frames. Not noticeable.
 - **Only one list row is repainted per frame**, and the bar and tabs wait a frame when a row is being repainted. After a tab change the rows pop in over about 4 frames. This is what keeps every frame under 100%.
 - **The pill, list and bar start in place** when the menu opens, instead of gliding in from the top-left corner like the prototype. It looks better when coming back from a game.
-- **MENU and PLAY shrink late.** The settings screen or the game takes over the screen at once, so their shrink only shows when you come back (after closing settings, or after a "couldn't start" message). FAVE shrinks right away. The launch animation in step 6 gives PLAY time to show it properly.
+- **MENU shrinks late.** The settings screen takes over the screen at once, so its shrink only shows when you come back. FAVE and PLAY shrink right away (PLAY shows during the launch animation).
+
+The feel round changed more of the spec's motion (the glide, the launch length, the fade from black on return). Those changes and their reasons are in `docs/feel.md`, under "Choices the rules leave open" and "Changes after testing".
 
 ## Frame rate
 
@@ -58,15 +65,16 @@ Measured in melonDS in DS mode, not on a real DSi. Hold SELECT in the menu to se
 
 | What is happening | FPS | Average frame | Worst frame |
 | --- | --- | --- | --- |
-| Sitting still | 60 | 14% | 51% |
-| Tapping the D-pad fast | 60 | 33% | 69% |
-| Holding the D-pad | 60 | 44% | 55% |
-| Changing tabs | 60 | 25% | 69% |
+| Sitting still | 60 | 16% | 42% |
+| Tapping the D-pad fast | 60 | 49% | 76% |
+| Holding the D-pad | 60 | 52% | 76% |
+| Changing tabs | 60 | 43% | 68% |
+| Starting a launch and calling it off, over and over | 60 | 17% | 55% |
 
 - Percent means "of the time one frame has". Anything under 100% means no dropped frame.
-- Before step 5, tapping the D-pad gave about 57 FPS, because every move redrew the whole bottom screen (120% of a frame).
+- These are from after the feel round. Moving costs more than before it (holding was 44% with a worst frame of 55%), because a held D-pad now moves 10 games a second and each move restarts the title's slide-in and repaints a list row. The launch and the return add almost nothing.
 - What the big jobs cost, in percent of one frame: 3D scene 10 to 19, title strip on the top screen 25 to 29, repainting one list row about 30, repainting the tab row about 30, repainting the bar 15.
-- The title strip is now the biggest single cost while moving. If step 6 needs more room, start there.
+- The title strip is still the biggest single cost while moving. If a later step needs more room, start there.
 
 ## Build and test
 
@@ -101,7 +109,16 @@ python3 tools/emu.py tap 252 100       # do this first, see gotchas
 python3 tools/emu.py key Down          # tap a key
 python3 tools/emu.py key BackSpace 3   # hold a key for 3 seconds
 python3 tools/emu.py shot out.png      # 256x384 picture of both screens
+python3 tools/emu.py film out 1.5      # every frame for 1.5 seconds, into the folder out/
 ```
+
+Checking motion: `film` saves one picture per frame (60 a second) plus `top.png` and `bottom.png` with all frames side by side. Start the button press in the background first, so it lands while filming:
+
+```
+(sleep 0.3; python3 tools/emu.py key Down) & python3 tools/emu.py film out 1.5
+```
+
+Checking launch and return: pick "hello built with devkitARM", press A (the X key), wait for the app, then press START (Enter) inside it. The app exits and the menu comes back.
 
 ## Gotchas
 
@@ -114,12 +131,20 @@ Emulator:
 - `sudo` cannot ask for a password from a background command. `xdotool` is not installed and not needed.
 - `test-sd/zachjake/settings.ini` can look like junk on the computer after melonDS is killed. That is melonDS's copy of the folder, not the menu: inside one run the menu saves and reads it fine. To start clean, delete `zachjake-test-sd.bin` and `zachjake-test-sd.bin.idx` next to `melonDS.toml` and run `tools/make_test_sd.sh` again.
 - Screenshots are over 0.1 seconds late, so short things (a button shrinking) need the tap started in the background and the shot taken at once: `(python3 tools/emu.py tap 40 165 &); python3 tools/emu.py shot out.png`.
-- Check small details by zooming in or counting pixels, not by looking at a row of small screenshots.
+- Check small details by zooming in or counting pixels, not by looking at a row of small screenshots. For motion, read numbers off the filmed frames (where the yellow tile frame is, how bright the screen is) instead of judging by eye.
+- Starting melonDS straight into the menu skips the part where a real DSi loads the menu. So a normal start in the emulator shows a few white frames before the splash, and a return from a game shows white the whole way.
 
 Build and git:
 
 - Keep the `-u "$(id -u):$(id -g)"` flag on docker, or the build files end up owned by root.
 - This repo's git author is set to "Pouya" with GitHub's no-reply address (in `.git/config`), so the school email stays out of the public history. Do not change it without asking.
+
+Launch and return:
+
+- `launchGame` only runs after the 48-frame launch animation, from `finishLaunch()` in main.cpp. Nothing else may change the selected game while `launchFrame` is 0 or more.
+- The menu leaves `zachjake/playing.txt` on the SD card right before a game starts and deletes it at startup. That file is the only way it knows a game just exited. Delete it by hand to see the splash again after a killed emulator run.
+- The loader sets the screen brightness back to normal before the game starts, so the white fade does not leak into the game.
+- A popup or the settings screen stops the main loop. If one opens during a fade, the screens stay part-faded until it closes. The "couldn't start" message waits for the fade to finish for this reason.
 
 DSi 3D:
 
@@ -144,3 +169,5 @@ DSi 2D (bottom screen):
 Working with helpers (subagents):
 
 - A helper's private copy of the repo starts from the last pushed commit, not from local commits. Push first, or tell the helper to merge the local commit.
+- Helpers cannot run the emulator. Give them the exact design (names, numbers, which files they may touch), have them build with no warnings and commit in their copy, then bring the commit over with `git cherry-pick -n` and test it here.
+- Two helpers can work at once only if they touch different files (the feel round split `bottom.cpp` from `scene.cpp` and `main.cpp`).

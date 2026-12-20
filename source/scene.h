@@ -12,7 +12,7 @@ void sceneForgetIcons(void);
 
 // Moves the animation forward by one 60th of a second: the wheel turns toward
 // the selected game, the selected tile grows, the gondolas swing, the fireworks fly,
-// and the selected tile makes its launch moves.
+// and the selected tile makes its launch and return moves.
 // 'visibleGames' holds the game numbers shown in the current tab, and
 // 'selectedIndex' says which entry of it is selected. With enough games the list
 // goes round the wheel, and when the selection jumps from the last game to the
@@ -35,6 +35,17 @@ void sceneTileDip(void);
 void sceneTileFly(void);
 // The launch was called off: it goes back to its normal place and size.
 void sceneTileHome(void);
+
+// Coming back from a game (main.cpp runs the return): the wheel stands on the
+// selected game with nothing moving, and that game's tile is already the
+// selected one, but a little small and a little further away (0.9 of its size).
+// 'visibleGames' and 'selectedIndex' are the same as for sceneStep.
+void sceneArrive(const std::vector<int>& visibleGames, int selectedIndex);
+// Return frames 8 to 20: the tile grows from 0.9 to full size, shooting a
+// little past and coming back.
+void sceneTilePop(void);
+// Gives the gondolas a gentle swing that dies down by itself.
+void sceneSwingGondolas(void);
 
 // Draws one frame of the scene.
 // 'visibleGames' holds the game numbers shown in the current tab.

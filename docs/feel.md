@@ -59,6 +59,14 @@ Launch:
 - If the game cannot be started, the screens fade back from white in 12 frames and then the "Couldn't start" message shows.
 - The top screen's text and its dark panels stay in front of the flying tile, like in the prototype.
 
+Return from a game:
+
+- How the menu knows a game just exited: right before it starts a game it leaves a small file on the SD card (`zachjake/playing.txt`), and when it starts up it looks for that file and deletes it. One limit: if the DSi is switched off in the middle of a game, the next power-on also skips the splash and fades in from white, once.
+- The tile starts at 0.9 of its size and 0.8 units further back, so it also comes toward the camera as it grows.
+- The gentle swing is 3 degrees and starts together with the fade.
+- A button still held from quitting the game (START, A) does not count as a new press in the menu.
+- If A or PLAY is pressed before the return animation is over, the return ends at once and the launch starts as normal.
+
 ## Changes after testing
 
 Numbers above that were changed after looking at the result in the emulator, and why.
@@ -69,3 +77,9 @@ Selection move:
 - **A finished turn waits while the D-pad is still down.** The first repeat comes 18 frames after the press, but the first turn is over after 12. Without the wait, the wheel started to settle back and was then yanked forward again.
 - **The swing is a small pendulum, not a fixed "start angle, then 3 swings".** Each frame the gondolas get pushed by how much the wheel sped up or slowed down, pulled back toward hanging straight, and braked a little. So they trail behind when the wheel starts, swing on forward when it stops, and nothing jumps when a new press comes mid-swing. The numbers still match the rule: one swing there and back takes 18 frames, it dies down about 24 to 30 frames after the wheel stops, and it never goes past 8 degrees. A single press gives about 4.5 degrees.
 - **The text swap on the bottom screen takes 2 frames, not 1.** Painting one row's text costs about 30 percent of a frame, so two rows in the same frame could drop a frame. The newly selected row is painted first, the old row one frame later.
+
+Return from a game:
+
+- **The menu waits 10 frames under full white before the fade starts**, so the whole return is about 34 frames, not 30. The top screen loads one game icon per frame and the bottom screen paints one list row per frame. Without the wait, icons and rows popped in during the fade.
+- **Both screens are white from the menu's very first instruction**, before it knows whether a game just exited (it has to read the SD card to find out). The first version only went white after reading the card, and the film showed about 8 black frames between the white the DSi shows while loading and the menu's own white. The price: on a normal power-on in the emulator, the screens are white for a few frames before the splash goes to black. On a real DSi the screens should already be white while the menu loads, but that is not tested. The splash round should make the new splash start from white.
+- **The tile's overshoot is small.** Ease-out back shoots about 10 percent past the end of a move, and this move is only from 0.9 to 1.0, so the tile goes about 1 percent over its size. It reads as a soft pop. For a bigger pop, start the tile smaller.
