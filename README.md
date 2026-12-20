@@ -132,7 +132,7 @@ Tested, all in melonDS in DS mode with the fake SD card:
 - Starting the homebrew test app and coming back to the menu, in both looks, with sounds on and off.
 - A game with no emulator shows "Couldn't start" instead of hanging.
 - Speed: 60 frames a second in both looks, measured with the menu's own counter.
-- The sounds, by recording and measuring them: how long, how loud, and that each starts with its action.
+- The sounds: listened to in melonDS and approved. Also recorded and measured: how long, how loud, and that each starts with its action.
 
 Tested in the first version only (that code has not changed since, but it was not tested again):
 
@@ -141,7 +141,7 @@ Tested in the first version only (that code has not changed since, but it was no
 **Not tested:**
 
 - **A real DSi. Nothing has run on one yet.** melonDS cannot run DSi mode without Nintendo's system files, so the first real test is on the console. That includes the install steps above, the speed, the real SD card and the real speakers.
-- **How the sounds sound.** They were measured, not listened to.
+- **The sounds on a real DSi.** They were only heard through the emulator, not through the DSi's own speakers.
 - **The real emulators and nds-bootstrap.**
 - **New save files.** They are always made 512 KB. If a game won't save, start it once from TWiLight Menu++ and the menu will use that save file.
 - **Quitting a DS game.** nds-bootstrap decides where you land, which may not be this menu.

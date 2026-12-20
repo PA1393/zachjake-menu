@@ -186,7 +186,7 @@ Switching looks and Big Picture:
 
 Sounds:
 
-- **Nobody has listened to the sounds yet.** Everything below is measured, in melonDS, by recording the sound together with the film (`tools/sound_test.py`). Whether they sound nice is for a person to judge.
+- **Pouya listened to the sounds in melonDS and approved them.** They have not been heard on a real DSi yet. Everything below is measured, in melonDS, by recording the sound together with the film (`tools/sound_test.py`).
 - From the script, before the DSi plays them: tick 35 ms, tabs 110 ms, favorite 180 ms, unfavorite 120 ms, whoosh 800 ms (loudest 10 ms at 702 ms), return 300 ms, splash 560 ms. Every sound peaks at 90 percent of full scale and starts and ends on silence.
 - Recorded from melonDS: tick 30 to 34 ms with a peak of -18 dB, tabs 108 to 110 ms at -9.5 dB, favorite 176 ms at -9.2 dB, unfavorite 116 ms at -8.9 dB, whoosh 748 to 754 ms at -8.3 dB, return 288 to 292 ms at -10 dB, splash 543 to 546 ms at -9.1 dB. The recorded lengths are a few ms short because the last quiet bit of each sound is too quiet to count.
 - On the right frame: every sound starts 1 to 2 film frames after the first frame that shows its action (tick 1.6 to 1.7, tabs 1.6 to 1.7, favorite 1.9 to 2.0, unfavorite 1.6 to 1.8, return 1.1 to 1.6, splash 1.3 to 1.6). The delay is the same for all of them, so it is how long melonDS and the recorder take to pass sound on, not the menu being late.
