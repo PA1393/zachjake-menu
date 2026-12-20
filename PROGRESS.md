@@ -16,21 +16,22 @@ Where the redesign stands. Read this after `CLAUDE.md` and `REDESIGN-SPEC.md`. T
   - The launch: the tile dips, flies at the camera, both screens fade to white, then the game starts. B calls it off before the screens are white.
   - The return from a game: no splash, fade in from white with the same game selected, the tile pops in.
 - Spec step 6 is complete with the boot splash (`docs/feel.md`, part 4): from white, the "ZACH JAKE" logo pops in inside the empty wheel, the bulbs and the bottom screen's dots light up one by one while the menu looks for games, then the logo fades and the tiles drop onto the wheel. Any button or a tap skips it from frame 30. A slow SD card just makes the bulbs and dots go round again. Coming back from a game still shows no splash.
-- Launching a game and returning to the menu still work, with the same game selected on return (tested with the hello world test app, started by A, by the PLAY button and by tapping the selected row; a game with no emulator shows "Couldn't start" after the screens fade back). Tested again with A after the splash round.
+- Spec step 7: the second look, Big Picture (blue sky, drifting light bars, rising squares, a row of covers on a floor line with reflections), and the switch between the two looks. The LOOK button on the touch screen switches, and so does "Look" in the settings screen. Both screens fade through white (`docs/feel.md`, part 5). The chosen look is saved in `settings.ini` as `skin`. Night Park is the default. The splash, the launch and the return all work in both looks.
+- Launching a game and returning to the menu still work, with the same game selected on return (tested with the hello world test app, started by A, by the PLAY button and by tapping the selected row; a game with no emulator shows "Couldn't start" after the screens fade back). Tested again with A after the splash round, and in both looks after the skin round.
 
 ## Not done
 
-- Step 7: Big Picture skin, skin switching, folding the settings screen in. v1's six color themes still exist, but now they only color the old screens: settings, popups and the "finding games" screen (which now only shows for "Find games again" and on a return from a game).
 - Step 8: sounds.
 - Step 9: `README.md`. It still describes v1 (old screenshot, old D-pad controls).
 - Nothing has run on a real DSi yet.
 
 ## Where the code is
 
-- `source/scene.cpp`: everything the 3D chip draws on the top screen.
+- `source/skin.cpp`: the colors of the two looks. Everything flat (text, bottom screen, settings, popups) asks `skin()` for its colors.
+- `source/scene.cpp`: everything the 3D chip draws on the top screen, for both looks. The list position, the tile pop, the launch and return moves and the splash are shared. Only the scenery and where a tile is placed differ (`placeOnWheel`, `placeInRow`).
 - `source/bottom.cpp`: everything on the bottom screen. Its header comment explains the layers.
 - `source/gfx.cpp`: screen setup and 2D drawing onto "canvases" (top text layer, bottom screen, a 32x32 scratch canvas for icons, a 256x32 one for list rows).
-- `source/main.cpp`: game list, tabs, buttons and touch, top screen text, the splash, hand off, launch and return timelines, the v1 settings screen and popups.
+- `source/main.cpp`: game list, tabs, buttons and touch, top screen text, the splash, hand off, launch, return and skin switch timelines, the v1 settings screen and popups.
 - The splash is split three ways: main.cpp counts its frames and says when things start ("boot splash" and "hand off from the splash" sections), scene.cpp draws the logo, veil, bulbs and dropping tiles (`sceneSplash...`, `sceneDropTiles`), bottom.cpp draws the dots and fades the menu in (`bottomSplash...`).
 - `source/ease.cpp`: the easing curves and the small tween that every timed move uses.
 - Untouched: `launch.cpp`, `library.cpp`, `nds_loader_arm9.c`, `bootloader/`, `bootstub/`, fonts.
@@ -49,14 +50,13 @@ Where the redesign stands. Read this after `CLAUDE.md` and `REDESIGN-SPEC.md`. T
 Bottom screen (step 5):
 
 - **It is built from layers and sprites, not redrawn each frame.** Redrawing the whole bottom screen takes more than one frame. So the stripes are a layer that slides, the list rows, bar, panels and icons are sprites that just get moved, and the tabs and buttons sit on a thin picture in front.
-- **The middle button says MENU, not LOOK.** There is only one look so far, so it opens settings (same as START). The spec allows this. Decide in step 7 whether it becomes LOOK.
+- **The middle button is LOOK**, like the prototype. It switches looks. The settings screen opens with START only.
 - **The RECENT tab stays** (v1 had it, the prototype does not). With every system there can be 11 tabs, more than fit, so the tab row slides sideways to keep the current tab in the middle.
 - **Fonts are v1's here too**, so the list text is bigger and rounder than the prototype's. Titles are in capitals like the prototype. The system name under the title uses the same colors as the pill on the top screen.
 - **Games without a DS icon** show the system badge shrunk to 24x24. The letters on it get a bit rough at that size.
 - **The bar covers the dim panel it slides over.** In the prototype the panel shows through for those few frames. Not noticeable.
 - **Only one list row is repainted per frame**, and the bar and tabs wait a frame when a row is being repainted. After a tab change the rows pop in over about 4 frames. This is what keeps every frame under 100%.
 - **The pill, list and bar start in place** when the menu opens, instead of gliding in from the top-left corner like the prototype. It looks better when coming back from a game.
-- **MENU shrinks late.** The settings screen takes over the screen at once, so its shrink only shows when you come back. FAVE and PLAY shrink right away (PLAY shows during the launch animation).
 
 Boot splash:
 
@@ -68,6 +68,16 @@ Boot splash:
 - **The wheel no longer turns in when the menu opens.** It stands still and the tiles drop onto it.
 - **The splash has one set of colors.** v1's themes no longer color it.
 
+Skins (step 7):
+
+- **v1's six color themes are gone.** The settings screen, the popups and the "finding games" screen use the colors of the look in use. The "Theme" row in settings became "Look".
+- **Switching fades through white, not black** (the spec said black). Everything else in the menu fades through white, and the brief for this round asked for it.
+- **Picking "Look" in settings closes the settings screen.** It fades to white and the menu fades in with the other look.
+- **The row shows a sliver of a ninth cover at each screen edge**, like the prototype's screenshot. With exactly 8 games that can be the same game at both edges.
+- **The veil of the Big Picture splash sits behind the covers**, so they drop in at full brightness, like the gondolas do.
+- **The splash in Big Picture lights up the floor line**, since there is no wheel with bulbs. See `docs/feel.md`.
+- **Loading the other look takes about 6 frames in one go** (saving to the SD card, repainting the stripes). It happens while both screens are white. The speed check shows it as one very long frame.
+
 The feel round changed more of the spec's motion (the glide, the launch length, the fade from black on return). Those changes and their reasons are in `docs/feel.md`, under "Choices the rules leave open" and "Changes after testing".
 
 ## Frame rate
@@ -76,16 +86,21 @@ Measured in melonDS in DS mode, not on a real DSi. Hold SELECT in the menu to se
 
 | What is happening | FPS | Average frame | Worst frame |
 | --- | --- | --- | --- |
-| Sitting still | 60 | 16% | 42% |
-| Tapping the D-pad fast | 60 | 49% | 76% |
-| Holding the D-pad | 60 | 52% | 76% |
-| Changing tabs | 60 | 43% | 68% |
-| Starting a launch and calling it off, over and over | 60 | 17% | 55% |
-| The hand off after the splash (tiles dropping, menu fading in) | 60 | 24% | 53% |
+| Night Park: sitting still | 60 | 16% | 42% |
+| Night Park: tapping the D-pad fast | 60 | 49% | 76% |
+| Night Park: holding the D-pad | 60 | 51% | 76% |
+| Night Park: changing tabs | 60 | 43% | 72% |
+| Night Park: starting a launch and calling it off, over and over | 60 | 17% | 55% |
+| Night Park: the hand off after the splash | 60 | 24% | 53% |
+| Big Picture: sitting still | 60 | 8% | 45% |
+| Big Picture: holding the D-pad | 60 | 43% | 73% |
+| Big Picture: changing tabs | 60 | 22% | 63% |
+| Switching looks (either way) | 57 for one second | 22% | about 600%, under white |
 
 - Percent means "of the time one frame has". Anything under 100% means no dropped frame.
-- Sitting still was measured again after the splash round: 15% average, 38% worst, with one second at 51%. The fades cost nothing, because the DSi's video chip does them.
-- The other rows are from after the feel round. Moving costs more than before it (holding was 44% with a worst frame of 55%), because a held D-pad now moves 10 games a second and each move restarts the title's slide-in and repaints a list row. The launch and the return add almost nothing.
+- Sitting still, holding the D-pad and changing tabs were measured again in both looks after the skin round. Night Park did not get slower. Big Picture's scene is cheaper to draw than the park (8% against 16% sitting still).
+- Switching looks has one frame that takes as long as 6: the new look is saved and the bottom screen repainted while both screens are white. Three frames get skipped in that second, and nobody can see it. Everything the player can see stays at 60.
+- The launch and hand off rows are from before the skin round. Moving costs more than before it (holding was 44% with a worst frame of 55%), because a held D-pad now moves 10 games a second and each move restarts the title's slide-in and repaints a list row. The launch and the return add almost nothing.
 - What the big jobs cost, in percent of one frame: 3D scene 10 to 19, title strip on the top screen 25 to 29, repainting one list row about 30, repainting the tab row about 30, repainting the bar 15.
 - The title strip is still the biggest single cost while moving. If a later step needs more room, start there.
 
@@ -149,6 +164,8 @@ Emulator:
 - Starting melonDS straight into the menu skips the part where a real DSi loads the menu. So a normal start in the emulator shows a few white frames before the splash, and a return from a game shows white the whole way.
 - Filming the splash: start filming only when the melonDS window has reached its full size (`emu.py win` ends in `256, 405)`), or the film comes out empty. The film starts a few frames before the splash does, so count frames from the first one that is less than fully white. The recorder repeats a frame now and then, so film timings are good to about 1 frame.
 - Holding SELECT for the speed numbers also skips the splash. To measure the hand off, press SELECT during the splash and read the numbers one second later.
+- melonDS forgets what the menu saved (settings, last game) when it is killed, so a saved look cannot be checked by killing and restarting it. Either check it across a game (launch the hello app and quit it: the menu starts again from the saved settings), or write `skin=1` into `test-sd/zachjake/settings.ini` by hand before starting melonDS.
+- `tools/emu.py` only sends keys when the mouse is over the window. After a restart, call `hover` (or `tap`) before the first key, or nothing arrives.
 - To test a slow SD card, put a short wait (a few `swiWaitForVBlank()`) in `showSplashDuringScan` in main.cpp for one test build. To test "No SD card", make the `libraryInit()` check in `main()` fail for one test build. Take both out again.
 
 Build and git:
@@ -174,6 +191,9 @@ DSi 3D:
 - Only one new icon texture is made per frame, so a slow SD card read cannot stall the animation for long.
 - The top text layer is blended over the scene as a whole (`setTopTextSolid`, 0 to 16). The main loop sets it every frame from `sceneTextPanelsShown()`, so the text fades together with the dark panels behind it. It starts at 16 (`gfxInit`), and only the splash sets it to 0.
 - The splash logo and the veil are see-through shapes with their own polygon IDs (4 and 5). The bulbs are drawn after the veil, in front of it.
+- `sceneInit` only reserves the two logo word textures. `sceneSkinChanged` paints them, so it has to run before the splash. main.cpp's `showSkin()` calls it and `bottomSkinChanged()` right after the settings are read, and again at every switch.
+- Colors that are baked into pictures do not change by themselves when the look changes: the icon textures and row icons (the dark color where an icon is see-through), the logo words, the stripes, the panel and bar sprites, the tabs and buttons on the canvas. The two `...SkinChanged` functions redo or mark all of them. A new baked-in color has to be added there.
+- Big Picture's see-through shapes use polygon IDs 6 to 10 (bars, squares, floor line, and two for the reflections so neighbours blend over each other).
 - The top text layer is two strips (header rows 0 to 14, title area rows 146 to 191). Redraw and copy only the strip that changed. After anything draws over the whole top screen (settings, splash), call `clearTopText()`.
 
 DSi 2D (bottom screen):

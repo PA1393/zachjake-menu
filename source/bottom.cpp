@@ -9,8 +9,8 @@
 //
 // 1. The striped layer (background layer 0). A tiled layer: the picture is cut
 //    into 8x8 pieces called tiles, and a map says which tile goes where. It
-//    holds the dark purple gradient with the faint diagonal stripes already
-//    painted in. Sliding the layer sideways makes the stripes move.
+//    holds the skin's background gradient with the faint diagonal stripes
+//    already painted in. Sliding the layer sideways makes the stripes move.
 //
 // 2. Sprites. A sprite is a small picture (here 64x32 or 32x32 pixels) that
 //    the 2D chip can show anywhere on the screen. The list rows, the selection
@@ -32,8 +32,11 @@
 // mix the whole canvas layer with the striped layer behind it, from fully
 // see-through to solid, and the list's sprites are made less solid to match.
 //
-// The sizes, positions and colors come from drawBottomScreen in
-// prototype/index.html, so the two can be compared side by side.
+// The sizes and positions come from drawBottomScreen in prototype/index.html,
+// so the two can be compared side by side. The colors come from the skin in
+// use (skin.h). Some of them get baked into pictures (the striped layer, the
+// sprite pictures, the canvas), so when the skin changes, bottomSkinChanged
+// repaints those pictures or marks them to be repainted.
 //
 // How numbers work in this file (the DSi has no hardware for decimal math):
 // - Things that move smoothly (the tab pill, the list scroll, the selection
@@ -51,6 +54,7 @@
 #include "ease.h"
 #include "gfx.h"
 #include "library.h"
+#include "skin.h"
 
 #define FULL_TURN 32768
 // The prototype writes its wobbles as sin(time * speed), with speed in radians
@@ -59,16 +63,9 @@
 
 // ---------------------------------------------------------------- colors
 
-static const u16 BACKGROUND_TOP_COLOR = col(43, 26, 85);     // #2b1a55
-static const u16 BACKGROUND_BOTTOM_COLOR = col(16, 10, 36);  // #100a24
-static const u16 ACCENT_COLOR = col(255, 201, 74);           // #ffc94a
-static const u16 ON_ACCENT_COLOR = col(42, 21, 0);           // #2a1500, text on the accent color
-static const u16 PANEL_COLOR = col(42, 31, 79);              // #2a1f4f
-static const u16 TEXT_COLOR = col(255, 246, 224);            // #fff6e0
-static const u16 DIM_TEXT_COLOR = col(179, 166, 217);        // #b3a6d9
-static const u16 WHITE = col(255, 255, 255);                 // #ffffff
-static const u16 ICON_BACK_COLOR = col(20, 14, 43);          // #140e2b, shows where an icon is see-through
-static const u16 DOT_OFF_COLOR = col(72, 58, 124);           // #483a7c, a loading dot that is not lit yet
+// All colors come from the skin in use, skin() in skin.h, except white,
+// which the selection bar pulses toward in both skins.
+static const u16 WHITE = col(255, 255, 255);   // #ffffff
 
 // ---------------------------------------------------------------- sizes and places
 
@@ -160,7 +157,7 @@ struct Button {
 };
 static const Button BUTTONS[BUTTON_COUNT] = {
 	{"FAVE", 6, 72, TAP_FAVE, false},
-	{"MENU", 84, 72, TAP_MENU, false},
+	{"LOOK", 84, 72, TAP_LOOK, false},
 	{"PLAY", 162, 88, TAP_PLAY, true},
 };
 
@@ -214,6 +211,8 @@ static const int SPRITES_USED = FIRST_PANEL_SPRITE + ROW_SLOTS * STRIP_PIECES;  
 
 // Frames since the menu started. The pulses and hops are worked out from this.
 static u32 clockFrames = 0;
+// The striped layer's number, from bgInitSub. Repainting it needs this.
+static int stripedLayer = 0;
 // How far the stripes have slid to the right, 0 to 47 pixels.
 static int stripeShift = 0;
 
@@ -250,6 +249,7 @@ static int paintedTabScroll = -1;
 static int paintedCurrentTab = 0;
 static int paintedSquish[BUTTON_COUNT] = {-1, -1, -1};
 static bool emptyMessageShown = false;
+static bool emptyMessageNeedsPaint = false;   // set when the skin changes while the message shows
 
 // A strip's four sprite pictures, in sprite video memory.
 struct Strip {
@@ -279,6 +279,7 @@ enum SplashPhase {
 static SplashPhase splashPhase = NO_SPLASH;
 static int litDots = 0;            // how many loading dots should be lit
 static int paintedLitDots = 0;     // how many are lit on the canvas right now
+static bool splashNeedsPaint = false;   // set when the skin changes during the splash
 // How solid the canvas layer is, from 0 (invisible) to FULLY_SOLID. The list's
 // sprites follow it too once the splash is over. bottomInit parks it at
 // FULLY_SOLID, so without a splash everything is simply solid.
@@ -309,7 +310,7 @@ static int wave(int anglePerFrame) {
 // The background gradient's color at one row of the screen. Text drawn on the
 // see-through BOTTOM canvas uses it for its smooth edges.
 static u16 backgroundColorAt(int row) {
-	return mixColor(BACKGROUND_TOP_COLOR, BACKGROUND_BOTTOM_COLOR, row * 256 / (SCREEN_H - 1));
+	return mixColor(skin().backgroundTop, skin().backgroundBottom, row * 256 / (SCREEN_H - 1));
 }
 
 // Where a row of the list sits on the screen.
@@ -331,8 +332,10 @@ static bool rowIsInList(int row, int scrollPixels) {
 // smoothly instead of showing bands.
 static u16 stripeColorAt(int x, int y) {
 	static const int dither[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
-	int topChannels[3] = {BACKGROUND_TOP_COLOR & 31, (BACKGROUND_TOP_COLOR >> 5) & 31, (BACKGROUND_TOP_COLOR >> 10) & 31};
-	int bottomChannels[3] = {BACKGROUND_BOTTOM_COLOR & 31, (BACKGROUND_BOTTOM_COLOR >> 5) & 31, (BACKGROUND_BOTTOM_COLOR >> 10) & 31};
+	u16 topColor = skin().backgroundTop;
+	u16 bottomColor = skin().backgroundBottom;
+	int topChannels[3] = {topColor & 31, (topColor >> 5) & 31, (topColor >> 10) & 31};
+	int bottomChannels[3] = {bottomColor & 31, (bottomColor >> 5) & 31, (bottomColor >> 10) & 31};
 
 	// Is this pixel inside a stripe? A stripe's left edge leans to the right
 	// by 'lean' pixels at this row. Adding 3 repeats (144 pixels, more than
@@ -360,10 +363,31 @@ static u16 stripeColorAt(int x, int y) {
 	return RGB15(finalChannels[0], finalChannels[1], finalChannels[2]) | BIT(15);
 }
 
-// Builds the striped layer's tiles, colors and map.
+// Sets up the striped layer, behind everything (priority 3), and fills in its
+// map. The map does not depend on the colors, so this is done only once.
+static void setUpStripedLayer(void) {
+	stripedLayer = bgInitSub(0, BgType_Text8bpp, BgSize_T_512x256, STRIPE_MAP_BASE, STRIPE_TILE_BASE);
+	bgSetPriority(stripedLayer, 3);
+
+	// The map. The layer is 512 pixels (64 tiles) wide so it can slide up to
+	// 47 pixels without running out. The 2D chip stores a 512 wide map as two
+	// 32x32 blocks side by side: the left half, then the right half.
+	// Map rows 24 to 31 are below the screen and never shown, so they are left alone.
+	u16* map = bgGetMapPtr(stripedLayer);
+	for (int row = 0; row < STRIPE_TILE_ROWS; row++) {
+		for (int column = 0; column < 64; column++) {
+			int block = column / 32;
+			int place = block * 32 * 32 + row * 32 + column % 32;
+			map[place] = row * STRIPE_TILES_ACROSS + column % STRIPE_TILES_ACROSS;
+		}
+	}
+}
+
+// Paints the striped layer's tiles and colors in the skin's background colors.
+// Safe to call again: it only rewrites the tiles and the palette.
 // A tiled layer with 256 colors stores each pixel as a color number (one
 // byte), and the 256 colors themselves are kept in the layer's palette.
-static void makeStripedLayer(int layer) {
+static void paintStripedLayer(void) {
 	static u8 tilePixels[STRIPE_TILE_ROWS * STRIPE_TILES_ACROSS * 64];
 	static u16 colors[256];
 	// Color number 0 means "see-through" in a tiled layer, so start at 1.
@@ -396,22 +420,9 @@ static void makeStripedLayer(int layer) {
 	// (Video memory cannot be written one byte at a time, so the tiles were
 	// built in normal memory first and are copied over in one go.)
 	DC_FlushRange(tilePixels, sizeof(tilePixels));
-	dmaCopy(tilePixels, bgGetGfxPtr(layer), sizeof(tilePixels));
+	dmaCopy(tilePixels, bgGetGfxPtr(stripedLayer), sizeof(tilePixels));
 	for (int colorNumber = 1; colorNumber < colorCount; colorNumber++) {
 		BG_PALETTE_SUB[colorNumber] = colors[colorNumber];
-	}
-
-	// Step 3: the map. The layer is 512 pixels (64 tiles) wide so it can slide
-	// up to 47 pixels without running out. The 2D chip stores a 512 wide map
-	// as two 32x32 blocks side by side: the left half, then the right half.
-	// Map rows 24 to 31 are below the screen and never shown, so they are left alone.
-	u16* map = bgGetMapPtr(layer);
-	for (int row = 0; row < STRIPE_TILE_ROWS; row++) {
-		for (int column = 0; column < 64; column++) {
-			int block = column / 32;
-			int place = block * 32 * 32 + row * 32 + column % 32;
-			map[place] = row * STRIPE_TILES_ACROSS + column % STRIPE_TILES_ACROSS;
-		}
 	}
 }
 
@@ -452,15 +463,15 @@ static void paintRowText(const Strip& strip, Game& game, bool selected) {
 	loadGameInfo(game);
 
 	// the selected row sits on the accent-colored bar, the others on a dim panel
-	u16 titleColor = TEXT_COLOR;
+	u16 titleColor = skin().text;
 	u16 systemColor = systemInfo(game.system).color;
-	u16 starColor = ACCENT_COLOR;
-	u16 behindText = PANEL_COLOR;
+	u16 starColor = skin().accent;
+	u16 behindText = skin().panel;
 	if (selected) {
-		titleColor = ON_ACCENT_COLOR;
-		systemColor = ON_ACCENT_COLOR;
-		starColor = ON_ACCENT_COLOR;
-		behindText = ACCENT_COLOR;
+		titleColor = skin().onAccent;
+		systemColor = skin().onAccent;
+		starColor = skin().onAccent;
+		behindText = skin().accent;
 	}
 
 	std::string title = game.title;
@@ -483,7 +494,7 @@ static void paintRowText(const Strip& strip, Game& game, bool selected) {
 static void paintRowIcon(u16* picture, Game& game) {
 	// Step 1: paint the full-size icon on the ICON canvas, over a dark square,
 	// the same way the top screen does it.
-	fillRect(ICON, 0, 0, ICON_SIZE, ICON_SIZE, ICON_BACK_COLOR);
+	fillRect(ICON, 0, 0, ICON_SIZE, ICON_SIZE, skin().iconBack);
 	drawGameArt(ICON, 0, 0, game, 1);
 	u16* art = gfxBuffer(ICON);
 
@@ -503,10 +514,9 @@ static void paintRowIcon(u16* picture, Game& game) {
 // ---------------------------------------------------------------- setup
 
 void bottomInit(void) {
-	// Step 1: the striped layer, behind everything (priority 3).
-	int stripedLayer = bgInitSub(0, BgType_Text8bpp, BgSize_T_512x256, STRIPE_MAP_BASE, STRIPE_TILE_BASE);
-	bgSetPriority(stripedLayer, 3);
-	makeStripedLayer(stripedLayer);
+	// Step 1: the striped layer, behind everything, in the skin in use.
+	setUpStripedLayer();
+	paintStripedLayer();
 
 	// Step 2: sprites. Bank D becomes the bottom screen's sprite memory, and
 	// the sprites use 16-bit pictures stored one after another ("1D").
@@ -521,7 +531,7 @@ void bottomInit(void) {
 		rowSlots[slot].row = -1;
 		rowSlots[slot].gameNumber = -1;
 	}
-	paintPanelStrip(panelStrip, PANEL_COLOR);
+	paintPanelStrip(panelStrip, skin().panel);
 	oamClear(&oamSub, 0, 0);   // hide all sprites
 	oamUpdate(&oamSub);
 
@@ -785,11 +795,20 @@ static bool repaintOneRowSlot(const std::vector<int>& visibleGames, int selected
 	return false;
 }
 
+// Makes every row slot forget what it shows, icon included. They stay hidden
+// until they are repainted, one per frame, over the next few frames.
+static void forgetRowSlots(void) {
+	for (int slot = 0; slot < ROW_SLOTS; slot++) {
+		rowSlots[slot].row = -1;
+		rowSlots[slot].gameNumber = -1;
+	}
+}
+
 // The selection bar pulses toward white. Its picture is repainted only when
 // the mixed color actually changes, which is a few times a second.
 static void repaintBar(void) {
 	int whiteShare = BAR_WHITE_AVERAGE + wave(BAR_PULSE_SPEED) * BAR_WHITE_SWING / 4096;
-	u16 color = mixColor(ACCENT_COLOR, WHITE, whiteShare);
+	u16 color = mixColor(skin().accent, WHITE, whiteShare);
 	if (color != paintedBarColor) {
 		paintPanelStrip(barStrip, color);
 		paintedBarColor = color;
@@ -800,7 +819,7 @@ static void repaintBar(void) {
 static void paintTabStrip(int currentTab) {
 	int scroll = pixels(tabScroll);
 	fillRect(BOTTOM, 0, 0, SCREEN_W, TAB_STRIP_HEIGHT, SEE_THROUGH);
-	fillRoundRect(BOTTOM, pixels(pillX) - scroll, PILL_Y, pixels(pillWidth), PILL_HEIGHT, PILL_RADIUS, ACCENT_COLOR);
+	fillRoundRect(BOTTOM, pixels(pillX) - scroll, PILL_Y, pixels(pillWidth), PILL_HEIGHT, PILL_RADIUS, skin().accent);
 	setTextBackdrop(BOTTOM, backgroundColorAt(PILL_Y + PILL_HEIGHT / 2));
 	for (int tab = 0; tab < tabCount; tab++) {
 		// tabs that are slid off the screen do not need their name drawn
@@ -808,9 +827,9 @@ static void paintTabStrip(int currentTab) {
 		if (left + tabBoxes[tab].width < 0 || left >= SCREEN_W) {
 			continue;
 		}
-		u16 color = DIM_TEXT_COLOR;
+		u16 color = skin().dimText;
 		if (tab == currentTab) {
-			color = ON_ACCENT_COLOR;
+			color = skin().onAccent;
 		}
 		drawText(BOTTOM, left + TAB_LABEL_INSET, TAB_LABEL_Y, tabNames[tab], SMALL, color);
 	}
@@ -830,11 +849,11 @@ static int buttonSquish(int button) {
 static void paintButton(int button) {
 	const Button& b = BUTTONS[button];
 	int squish = buttonSquish(button);
-	u16 fillColor = PANEL_COLOR;
-	u16 labelColor = TEXT_COLOR;
+	u16 fillColor = skin().panel;
+	u16 labelColor = skin().text;
 	if (b.isAccent) {
-		fillColor = ACCENT_COLOR;
-		labelColor = ON_ACCENT_COLOR;
+		fillColor = skin().accent;
+		labelColor = skin().onAccent;
 	}
 	fillRect(BOTTOM, b.x, BUTTON_Y, b.width, BUTTON_HEIGHT, SEE_THROUGH);
 	fillRoundRect(BOTTOM, b.x + squish, BUTTON_Y + squish, b.width - squish * 2, BUTTON_HEIGHT - squish * 2, BUTTON_RADIUS, fillColor);
@@ -847,9 +866,10 @@ static void paintEmptyMessage(bool show) {
 	fillRect(BOTTOM, 0, EMPTY_MESSAGE_Y, SCREEN_W, fontHeight(SMALL), SEE_THROUGH);
 	if (show) {
 		setTextBackdrop(BOTTOM, backgroundColorAt(EMPTY_MESSAGE_Y + fontHeight(SMALL) / 2));
-		drawTextCentered(BOTTOM, SCREEN_W / 2, EMPTY_MESSAGE_Y, "NO GAMES IN THIS TAB", SMALL, DIM_TEXT_COLOR);
+		drawTextCentered(BOTTOM, SCREEN_W / 2, EMPTY_MESSAGE_Y, "NO GAMES IN THIS TAB", SMALL, skin().dimText);
 	}
 	emptyMessageShown = show;
+	emptyMessageNeedsPaint = false;
 }
 
 // How many rows of the canvas the splash's dots and words cover, counted from SPLASH_DOT_Y.
@@ -860,13 +880,23 @@ static int splashHeight(void) {
 // Paints the splash's 7 loading dots, the first 'litCount' of them lit.
 static void paintSplashDots(int litCount) {
 	for (int dot = 0; dot < SPLASH_DOT_COUNT; dot++) {
-		u16 color = DOT_OFF_COLOR;
+		u16 color = skin().dotOff;
 		if (dot < litCount) {
-			color = ACCENT_COLOR;
+			color = skin().accent;
 		}
 		fillRect(BOTTOM, SPLASH_FIRST_DOT_X + dot * SPLASH_DOT_SPACING, SPLASH_DOT_Y, SPLASH_DOT_SIZE, SPLASH_DOT_SIZE, color);
 	}
 	paintedLitDots = litCount;
+}
+
+// Paints the whole splash: wipes its rows, then paints the dots (the first
+// 'litCount' of them lit) and the words "STARTING UP" under them.
+static void paintSplash(int litCount) {
+	fillRect(BOTTOM, 0, SPLASH_DOT_Y, SCREEN_W, splashHeight(), SEE_THROUGH);
+	paintSplashDots(litCount);
+	setTextBackdrop(BOTTOM, backgroundColorAt(SPLASH_WORDS_Y + fontHeight(SMALL) / 2));
+	drawTextCentered(BOTTOM, SCREEN_W / 2, SPLASH_WORDS_Y, "STARTING UP", SMALL, skin().dimText);
+	splashNeedsPaint = false;
 }
 
 // ---------------------------------------------------------------- one frame
@@ -922,8 +952,12 @@ void bottomDraw(int currentTab, const std::vector<int>& visibleGames, int select
 	}
 
 	// The boot splash: light the loading dots that main.cpp asked for. This is
-	// only 7 small squares, so it can happen on any frame.
-	if (splashPhase != NO_SPLASH && litDots != paintedLitDots) {
+	// only 7 small squares, so it can happen on any frame. After a skin change
+	// the dots and the words are painted again in the new colors.
+	if (splashPhase != NO_SPLASH && splashNeedsPaint) {
+		paintSplash(litDots);
+		gfxFlushRows(BOTTOM, SPLASH_DOT_Y, splashHeight());
+	} else if (splashPhase != NO_SPLASH && litDots != paintedLitDots) {
 		paintSplashDots(litDots);
 		gfxFlushRows(BOTTOM, SPLASH_DOT_Y, SPLASH_DOT_SIZE);
 	}
@@ -947,7 +981,7 @@ void bottomDraw(int currentTab, const std::vector<int>& visibleGames, int select
 	// card has been scanned the list is empty, but that does not mean there
 	// are no games.
 	bool listIsEmpty = visibleGames.empty() && splashPhase == NO_SPLASH;
-	if (listIsEmpty != emptyMessageShown) {
+	if (emptyMessageNeedsPaint || listIsEmpty != emptyMessageShown) {
 		paintEmptyMessage(listIsEmpty);
 		gfxFlushRows(BOTTOM, EMPTY_MESSAGE_Y, fontHeight(SMALL));
 	}
@@ -1012,10 +1046,40 @@ void bottomRedraw(void) {
 
 	// Step 2: forget what the row slots show. Whatever covered the screen may
 	// have been the "finding games" screen, after which game numbers can mean
-	// different games. The slots repaint themselves over the next few frames.
-	for (int slot = 0; slot < ROW_SLOTS; slot++) {
-		rowSlots[slot].row = -1;
-		rowSlots[slot].gameNumber = -1;
+	// different games.
+	forgetRowSlots();
+}
+
+void bottomSkinChanged(void) {
+	// Step 1: repaint the pictures that never get repainted on their own: the
+	// striped layer and the dim panel behind the rows. Both screens are white
+	// (or the settings screen covers this one), so nobody sees this happen.
+	// Painting the stripes is slow, which is fine for a one-off like this.
+	paintStripedLayer();
+	paintPanelStrip(panelStrip, skin().panel);
+
+	// Step 2: the selection bar, in the new accent color. It is only repainted
+	// when its color changes, so make it forget its color first.
+	// (0 is see-through, which the bar never is.)
+	paintedBarColor = 0;
+	repaintBar();
+
+	// Step 3: the row slots have the old colors in their text and icon
+	// pictures. Forgetting what they show makes them repaint, one per frame.
+	forgetRowSlots();
+
+	// Step 4: mark what is on the BOTTOM canvas as out of date. Nothing is
+	// painted on the canvas here, because the settings screen may be covering
+	// it right now. The next bottomDraw (or bottomRedraw) paints it all again.
+	tabStripNeedsPaint = true;
+	for (int button = 0; button < BUTTON_COUNT; button++) {
+		paintedSquish[button] = -1;
+	}
+	if (emptyMessageShown) {
+		emptyMessageNeedsPaint = true;
+	}
+	if (splashPhase != NO_SPLASH) {
+		splashNeedsPaint = true;
 	}
 }
 
@@ -1028,9 +1092,7 @@ void bottomSplashStart(void) {
 	fillRect(BOTTOM, 0, LIST_TOP, SCREEN_W, LIST_HEIGHT, SEE_THROUGH);
 	emptyMessageShown = false;
 	litDots = 0;
-	paintSplashDots(0);
-	setTextBackdrop(BOTTOM, backgroundColorAt(SPLASH_WORDS_Y + fontHeight(SMALL) / 2));
-	drawTextCentered(BOTTOM, SCREEN_W / 2, SPLASH_WORDS_Y, "STARTING UP", SMALL, DIM_TEXT_COLOR);
+	paintSplash(0);
 	gfxFlushRows(BOTTOM, LIST_TOP, LIST_HEIGHT);
 
 	// Step 2: outside the list area, show only the striped layer. That hides

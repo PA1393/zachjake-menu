@@ -1,6 +1,16 @@
-// Zach Jake Menu - the 3D picture on the top screen (the Night Park skin).
+// Zach Jake Menu - the 3D picture on the top screen, in both looks (skins).
 //
-// A night sky, tents, fireworks, and a Ferris wheel whose gondolas are the game icons.
+// Night Park: a night sky, tents, fireworks, and a Ferris wheel whose gondolas
+// are the game icons.
+// Big Picture: a blue sky with faint slanted light bars and small rising
+// squares, and a row of covers (the game icons) standing on a floor line. The
+// selected cover stands big in the middle, facing the camera. The ones next
+// to it are turned to face the middle and stand further back, and under each
+// cover is a faded upside-down copy of its icon, as if the floor were shiny.
+//
+// Both looks use the same list position, the same moves and the same timings.
+// Only where a tile is placed (round the wheel, or along the row) and the
+// scenery around it are different. skin() from skin.h says which look is in use.
 // The sizes, positions and colors come from prototype/index.html, so the two
 // can be compared side by side.
 //
@@ -17,10 +27,10 @@
 // launch and return moves, and the boot splash are tweens from ease.h.
 // Their timings come from docs/feel.md.
 //
-// The boot splash uses the same scene: a dark veil hangs over the park, the
-// wheel's bulbs light up one by one in front of it, and the "ZACH JAKE MENU"
-// logo sits in front of everything. At the end the veil lifts and the game
-// tiles drop onto the wheel.
+// The boot splash uses the same scene: a dark veil hangs over the scenery, 13
+// lights come on one by one in front of it (the wheel's bulbs, or dashes along
+// the floor line), and the "ZACH JAKE MENU" logo sits in front of everything.
+// At the end the veil lifts and the game tiles drop into place.
 #include "scene.h"
 #include <nds.h>
 #include <stdlib.h>
@@ -28,6 +38,7 @@
 #include "ease.h"
 #include "gfx.h"
 #include "library.h"
+#include "skin.h"
 
 #define UNITS(x) floattof32(x)
 #define DEGREES(x) degreesToAngle(x)
@@ -40,6 +51,10 @@
 
 // ---------------------------------------------------------------- colors
 
+// The colors both looks have (the selected frame, the dim frames, the logo,
+// the veil...) come from skin(). These are the colors of each look's scenery.
+
+// Night Park
 static const u16 SKY_TOP_COLOR = col(10, 10, 46);        // #0a0a2e
 static const u16 SKY_BOTTOM_COLOR = col(122, 42, 122);   // #7a2a7a
 static const u16 STAR_COLOR = col(255, 244, 194);        // #fff4c2
@@ -52,17 +67,19 @@ static const u16 INNER_RIM_COLOR = col(90, 72, 199);     // #5a48c7
 static const u16 BULB_LIT_COLOR = col(255, 241, 184);    // #fff1b8
 static const u16 BULB_DARK_COLOR = col(179, 84, 30);     // #b3541e
 static const u16 HANGER_COLOR = col(201, 184, 255);      // #c9b8ff
-static const u16 ACCENT_COLOR = col(255, 201, 74);       // #ffc94a
-static const u16 DIM_FRAME_COLOR = col(74, 58, 143);     // #4a3a8f
-static const u16 ICON_BACK_COLOR = col(20, 14, 43);      // #140e2b, shows where an icon is see-through
-static const u16 VEIL_COLOR = col(7, 6, 26);             // #07061a, the prototype's splash color
-static const u16 MENU_TEXT_COLOR = col(255, 246, 224);   // #fff6e0, the menu's text color
+static const u16 HUB_COLOR = col(255, 201, 74);          // #ffc94a
 static const u16 FIREWORK_COLORS[4] = {
 	col(255, 93, 143),   // pink   #ff5d8f
 	col(255, 201, 74),   // yellow #ffc94a
 	col(110, 231, 255),  // cyan   #6ee7ff
 	col(182, 255, 110),  // green  #b6ff6e
 };
+
+// Big Picture (its floor line uses the skin's accent color)
+static const u16 BIG_SKY_TOP_COLOR = col(7, 26, 51);         // #071a33
+static const u16 BIG_SKY_BOTTOM_COLOR = col(18, 74, 107);    // #124a6b
+static const u16 LIGHT_BAR_COLOR = col(111, 214, 255);       // #6fd6ff
+static const u16 RISING_SQUARE_COLOR = col(159, 230, 255);   // #9fe6ff
 
 // ---------------------------------------------------------------- sizes
 
@@ -82,7 +99,9 @@ static const int RIM_SEGMENTS = 24;                     // each rim is drawn as 
 static const int TILE_SIZE = UNITS(1.3);       // the colored frame
 static const int TILE_ICON_SIZE = UNITS(1.14); // the game icon on top of the frame
 static const int HANGER_LENGTH = UNITS(0.5);   // the bar a gondola hangs from, above the frame
-// Only tiles less than 4 steps from the selected spot can be on screen.
+// Only tiles less than 4 steps from the selected spot can be on screen on the
+// wheel. In the row, a cover 4 steps away still shows a few pixels at the
+// edge of the screen, so the row goes half a step further (see drawTiles).
 static const int TILES_EACH_SIDE = 4;
 // With at least this many games in a tab, the list wraps around the wheel
 // (the last games show to the left of the first one), like in the prototype.
@@ -109,6 +128,44 @@ static const int SHRINK_FRAMES = 6;    // the old one shrinks back
 // How many tiles can be growing, shrinking or selected at once. With 4, it
 // takes 4 moves within 6 frames to run out, which fingers cannot do.
 static const int TILE_POP_COUNT = 4;
+
+// Big Picture's row of covers. The covers stand on a floor line, 1 unit below
+// the middle of the screen. The selected cover stands 0.8 units in front of
+// the middle and grows to 2.1 times a normal cover. Over the first step to
+// each side, a cover moves 2.3 units out, steps 2 units back, and turns 0.95
+// radians (about 54 degrees) to face the middle. Covers further out just
+// line up 1.15 units apart.
+static const int FLOOR_Y = UNITS(-1.0);
+static const int ROW_SELECTED_Z = UNITS(0.8);
+static const int SELECTED_COVER_GROWTH = UNITS(1.1);   // added to the normal size of 1
+static const int ROW_FIRST_STEP = UNITS(2.3);
+static const int ROW_STEP_BACK = UNITS(2.0);
+static const int ROW_TURN = RADIANS(0.95);
+static const int ROW_SPACING = UNITS(1.15);
+// How solid the reflections under the covers are: 7 of 31 is 22 percent.
+static const int REFLECTION_SOLID = 7;
+// The floor line: 11 units wide and very thin, in the accent color, 60
+// percent solid (19 of 31), just behind the selected cover.
+static const int FLOOR_Z = UNITS(-0.5);
+static const int FLOOR_WIDTH = UNITS(11);
+static const int FLOOR_HEIGHT = UNITS(0.04);
+static const int FLOOR_SOLID = 19;
+
+// Big Picture's scenery. 5 faint light bars, slanted, drifting slowly to the
+// right. Each is 7 percent solid (2 of 31) and moves half a unit a second.
+// Past x = 15 a bar jumps back to x = -15, which is off screen on both sides.
+static const int LIGHT_BAR_COUNT = 5;
+static const int LIGHT_BAR_WIDTH = UNITS(2.2);
+static const int LIGHT_BAR_HEIGHT = UNITS(26);
+static const int LIGHT_BAR_TILT = RADIANS(-0.5);
+static const int LIGHT_BAR_Z = UNITS(-7);
+static const int LIGHT_BAR_SOLID = 2;
+static const int LIGHT_BAR_SPEED = UNITS(0.5);   // units per second
+// 18 small squares rising slowly, half see-through (15 of 31). Each one has
+// its own speed. Past y = 5 a square jumps back to y = -5.
+static const int RISING_SQUARE_COUNT = 18;
+static const int RISING_SQUARE_SIZE = UNITS(0.14);
+static const int RISING_SQUARE_SOLID = 15;
 
 // The gondolas' swing. They hang from the wheel like pendulums: when the wheel
 // speeds up they trail behind, when it stops they swing on forward, and then
@@ -168,22 +225,32 @@ static const int LOGO_POP_FRAMES = 24;
 static const int MENU_WORD_FADE_FRAMES = 8;
 // Each word is a 256x32 picture, as wide as the screen. These are the screen
 // rows their middles sit on. At full size "ZACH JAKE" covers rows 48 to 79.
-// Both words sit inside the wheel, clear of the bulbs along its bottom rim.
+// Both words sit inside the wheel, clear of the bulbs along its bottom rim
+// (and in Big Picture, above the floor line at row 121).
 static const int LOGO_MIDDLE_Y = 64;
 static const int MENU_WORD_MIDDLE_Y = 88;
 // Extra pixels between the letters, so the words read as a logo.
 static const int LOGO_LETTER_GAP = 2;
 static const int MENU_WORD_LETTER_GAP = 4;
-// How solid the dark veil over the park is during the splash (21 of 31 is
+// How solid the dark veil over the scenery is during the splash (21 of 31 is
 // about 68 percent).
 static const int VEIL_SOLID = 21;
+// In Big Picture the veil hangs 2 units behind the middle: behind every cover,
+// so the covers drop in at full brightness while it lifts (like the gondolas
+// in Night Park), and in front of the light bars and rising squares.
+static const int BIG_PICTURE_VEIL_Z = UNITS(-2);
 // Hand off frame 0: the logo fades out, and the veil lifts.
 static const int LOGO_FADE_FRAMES = 8;
 static const int VEIL_LIFT_FRAMES = 18;
 // During the splash, the bulbs on the lower half of the wheel light up one by
 // one: from 90 degrees left of the bottom to 90 degrees right, 13 bulbs.
 static const int SPLASH_BULB_COUNT = 13;
-// Hand off frame 4: the tiles drop onto the wheel, one starting every 2 frames.
+// In Big Picture, 13 dashes along the floor line light up instead, from left
+// to right. They are 0.74 units apart, middle to middle.
+static const int FLOOR_DASH_WIDTH = UNITS(0.6);
+static const int FLOOR_DASH_HEIGHT = UNITS(0.12);
+static const int FLOOR_DASH_SPACING = UNITS(0.74);
+// Hand off frame 4: the tiles drop into place, one starting every 2 frames.
 // Each drop takes 14 frames and starts 5.5 units above the tile's place, which
 // is above the top of the screen.
 static const int DROP_GAP_FRAMES = 2;
@@ -210,7 +277,14 @@ static const int GLOW_POLYGON_ID = 1;
 static const int HEADER_POLYGON_ID = 2;
 static const int FADE_POLYGON_ID = 3;
 static const int VEIL_POLYGON_ID = 4;
-static const int LOGO_POLYGON_ID = 5;   // both words of the logo (they never overlap)
+static const int LOGO_POLYGON_ID = 5;            // both words of the logo (they never overlap)
+static const int LIGHT_BAR_POLYGON_ID = 6;       // all five light bars (they never overlap)
+static const int RISING_SQUARE_POLYGON_ID = 7;
+static const int FLOOR_POLYGON_ID = 8;
+// Two reflections next to each other can overlap while the row moves, so
+// every other one (by its place in the list) uses the second number.
+static const int REFLECTION_POLYGON_ID = 9;
+static const int REFLECTION_ODD_POLYGON_ID = 10;
 
 // The dark fade behind the title area uses a picture that is 8 pixels wide and
 // 64 tall (texture sizes must be powers of two). Only its first 46 rows are used.
@@ -267,8 +341,8 @@ static Tween launchFly;
 
 // The boot splash. When the menu comes back from a game there is no splash,
 // and all of these sit on "nothing to show" (no veil, no logo, panels and
-// tiles shown, bulbs blinking as usual).
-// How solid the dark veil over the park is (0 to 31).
+// tiles shown, no splash lights).
+// How solid the dark veil over the scenery is (0 to 31).
 static Tween veilSolid;
 // The logo's size (4096 = full size), and how solid each of its two words
 // is (0 to 31).
@@ -277,12 +351,13 @@ static Tween logoSolid;
 static Tween menuWordSolid;
 // How far the dark panels behind the text have faded in: 0 = gone, 4096 = fully there.
 static Tween textPanelsShown;
-// How many of the bulbs on the lower half of the wheel are lit, or -1 for
-// "blink as usual".
+// How many of the splash's 13 lights are lit (the bulbs on the lower half of
+// the wheel, or the dashes along the floor line), or -1 for "no splash lights,
+// show the wheel's bulbs and the floor line as usual".
 static int splashLitBulbs = -1;
-// True while the game tiles are not drawn (until they drop onto the wheel).
+// True while the game tiles are not drawn (until they drop into place).
 static bool tilesHidden = false;
-// Frames since the tiles started dropping onto the wheel, or -1 when no drop
+// Frames since the tiles started dropping into place, or -1 when no drop
 // is going on. 'dropCenter' is the list position of the tile that drops first.
 static int dropFrame = -1;
 static int dropCenter = 0;
@@ -307,6 +382,40 @@ struct Spark {
 };
 static Spark sparks[SPARK_COUNT];
 static u32 nextFireworkFrame = 90;   // the first burst comes after 1.5 seconds
+
+// Big Picture's light bars: where each one is across the sky.
+static int lightBarX[LIGHT_BAR_COUNT];
+
+struct RisingSquare {
+	int x;
+	int y;
+	int z;
+	int speed;        // units per second, upward
+};
+static RisingSquare risingSquares[RISING_SQUARE_COUNT];
+
+// Where a game tile goes this frame, how big it is, and how it is turned.
+struct TilePlace {
+	int x;
+	int y;
+	int z;
+	int size;         // 4096 = normal size
+	int turn;         // a gondola: how far it swings (about the top of its hanger bar).
+	                  // a cover: how far it is turned about the up-and-down axis.
+};
+
+// Big Picture: the reflections to draw this frame. They are see-through, so
+// they have to be drawn after every solid shape: drawTiles writes down each
+// cover's reflection here, and drawReflections draws them later.
+struct Reflection {
+	TilePlace place;  // the cover's place: the reflection turns and grows with it
+	int iconTexture;
+	int brightness;   // 0 (black) to 31 (full), the same as the cover's
+	int solid;        // 1 to 31
+	int polygonId;
+};
+static Reflection reflections[TILES_EACH_SIDE * 2 + 1];   // one per tile drawTiles can draw
+static int reflectionCount = 0;
 
 static int fadeTexture;
 static int glowTexture;
@@ -464,13 +573,14 @@ static void makeFadeTexture(void) {
 	glColorTableEXT(0, 0, 8, 0, 0, colors);
 }
 
-// One word of the splash logo as a 256x32 texture: the word in the middle,
-// with 'letterGap' extra pixels between its letters, and see-through everywhere else.
-static void makeWordTexture(int* texture, const char* word, FontSize font, u16 color, int letterGap) {
+// Paints one word of the splash logo into its 256x32 texture (reserved by
+// sceneInit): the word in the middle, with 'letterGap' extra pixels between
+// its letters, and see-through everywhere else.
+static void makeWordTexture(int texture, const char* word, FontSize font, u16 color, int letterGap) {
 	// Step 1: clear the 256x32 scratch canvas. The smooth edges of the letters
 	// get mixed toward the veil's color, because that is what shows behind them.
 	fillRect(ROW, 0, 0, ROW_CANVAS_WIDTH, ROW_CANVAS_HEIGHT, SEE_THROUGH);
-	setTextBackdrop(ROW, VEIL_COLOR);
+	setTextBackdrop(ROW, skin().veil);
 
 	// Step 2: where the word starts, so it sits in the middle both ways.
 	int letterCount = strlen(word);
@@ -485,11 +595,11 @@ static void makeWordTexture(int* texture, const char* word, FontSize font, u16 c
 		x = x + letterWidth + letterGap;
 	}
 
-	// Step 4: copy the canvas into a new texture. Same format as the icons:
+	// Step 4: copy the canvas into the texture. Same format as the icons:
 	// 15-bit color, and a top bit that says whether the pixel is see-through.
-	glGenTextures(1, texture);
-	glBindTexture(0, *texture);
+	glBindTexture(0, texture);
 	glTexImage2D(0, 0, GL_RGBA, TEXTURE_SIZE_256, TEXTURE_SIZE_32, 0, TEXGEN_OFF, gfxBuffer(ROW));
+	glBindTexture(0, 0);
 }
 
 void sceneInit(void) {
@@ -517,29 +627,66 @@ void sceneInit(void) {
 		iconSlots[i].gameNumber = -1;
 		iconSlots[i].lastUsed = 0;
 	}
+	// The same for the logo's two words. sceneSkinChanged paints them, in the
+	// colors of the look in use.
+	glGenTextures(1, &logoTexture);
+	glBindTexture(0, logoTexture);
+	glTexImage2D(0, 0, GL_RGBA, TEXTURE_SIZE_256, TEXTURE_SIZE_32, 0, TEXGEN_OFF, NULL);
+	glGenTextures(1, &menuWordTexture);
+	glBindTexture(0, menuWordTexture);
+	glTexImage2D(0, 0, GL_RGBA, TEXTURE_SIZE_256, TEXTURE_SIZE_32, 0, TEXGEN_OFF, NULL);
 	// No tile is growing or shrinking yet.
 	for (int i = 0; i < TILE_POP_COUNT; i++) {
 		tilePops[i].gameNumber = -1;
 	}
 	makeGlowTexture();
 	makeFadeTexture();
-	makeWordTexture(&logoTexture, "ZACH JAKE", BIG, ACCENT_COLOR, LOGO_LETTER_GAP);
-	makeWordTexture(&menuWordTexture, "MENU", SMALL, MENU_TEXT_COLOR, MENU_WORD_LETTER_GAP);
 	glBindTexture(0, 0);
 
 	// The panels behind the text are fully there, unless the splash takes them away.
 	tweenSet(textPanelsShown, UNITS(1));
 }
 
-void sceneForgetIcons(void) {
+// Forgets which game icons are in the icon textures, so each one gets made
+// again the next time it is drawn.
+static void forgetIconTextures(void) {
 	for (int i = 0; i < ICON_SLOT_COUNT; i++) {
 		iconSlots[i].gameNumber = -1;
 	}
+}
+
+void sceneForgetIcons(void) {
+	forgetIconTextures();
 	// The grow and shrink entries are kept by game number too, so they go as well.
 	for (int i = 0; i < TILE_POP_COUNT; i++) {
 		tilePops[i].gameNumber = -1;
 	}
 	selectedGame = -1;
+}
+
+void sceneSkinChanged(void) {
+	// Step 1: paint the logo's two words again, in the new look's colors:
+	// "ZACH JAKE" in the accent color, "MENU" in the text color.
+	makeWordTexture(logoTexture, "ZACH JAKE", BIG, skin().accent, LOGO_LETTER_GAP);
+	makeWordTexture(menuWordTexture, "MENU", SMALL, skin().text, MENU_WORD_LETTER_GAP);
+
+	// Step 2: the icon textures have the old look's dark color baked in where
+	// an icon is see-through, so they get made again, one per frame as usual.
+	// Which game is selected, and which tiles are grown, stays as it is.
+	forgetIconTextures();
+
+	// Step 3: Big Picture's scenery goes to its starting places. The light bars
+	// stand 6 units apart, and the rising squares get scattered over the sky,
+	// each with its own speed (0.2 to 0.7 units a second).
+	for (int bar = 0; bar < LIGHT_BAR_COUNT; bar++) {
+		lightBarX[bar] = UNITS(-12) + bar * UNITS(6);
+	}
+	for (int i = 0; i < RISING_SQUARE_COUNT; i++) {
+		risingSquares[i].x = randomUnits(UNITS(14)) - UNITS(7);
+		risingSquares[i].y = randomUnits(UNITS(9)) - UNITS(4.5);
+		risingSquares[i].z = UNITS(-5) - randomUnits(UNITS(1));
+		risingSquares[i].speed = UNITS(0.2) + randomUnits(UNITS(0.5));
+	}
 }
 
 // ---------------------------------------------------------------- icon textures
@@ -568,7 +715,7 @@ static int iconTextureFor(int gameNumber) {
 	}
 
 	// Step 3: paint the icon on the 32x32 scratch canvas, over a dark square.
-	fillRect(ICON, 0, 0, ICON_SIZE, ICON_SIZE, ICON_BACK_COLOR);
+	fillRect(ICON, 0, 0, ICON_SIZE, ICON_SIZE, skin().iconBack);
 	drawGameArt(ICON, 0, 0, games[gameNumber], 1);
 
 	// Step 4: copy the canvas into the slot's texture.
@@ -584,19 +731,19 @@ static int iconTextureFor(int gameNumber) {
 
 // ---------------------------------------------------------------- scenery
 
-static void drawSky(void) {
-	// One big rectangle far in the back. Its top corners are dark navy and its
-	// bottom corners are purple, and the 3D chip blends the colors in between.
+static void drawSky(u16 topColor, u16 bottomColor) {
+	// One big rectangle far in the back. Its top corners are one color and its
+	// bottom corners another, and the 3D chip blends the colors in between.
 	int halfWidth = UNITS(15);
 	int halfHeight = UNITS(10);
 	int z = UNITS(-8);
 	glBegin(GL_QUADS);
-	glColor(SKY_TOP_COLOR);
+	glColor(topColor);
 	vertex(-halfWidth, halfHeight, z);
-	glColor(SKY_BOTTOM_COLOR);
+	glColor(bottomColor);
 	vertex(-halfWidth, -halfHeight, z);
 	vertex(halfWidth, -halfHeight, z);
-	glColor(SKY_TOP_COLOR);
+	glColor(topColor);
 	vertex(halfWidth, halfHeight, z);
 	glEnd();
 }
@@ -743,7 +890,7 @@ static void drawWheel(int turnAngle) {
 		drawTriangle(0, 0,
 		             mulf32(hubRadius, cosLerp(angleA)), mulf32(hubRadius, sinLerp(angleA)),
 		             mulf32(hubRadius, cosLerp(angleB)), mulf32(hubRadius, sinLerp(angleB)),
-		             hubZ, ACCENT_COLOR);
+		             hubZ, HUB_COLOR);
 	}
 
 	// bulbs: two per slot, sitting on the outer rim. Every other bulb is lit,
@@ -768,52 +915,182 @@ static void drawWheel(int turnAngle) {
 	glPopMatrix(1);
 }
 
-// ---------------------------------------------------------------- game tiles
+// ---------------------------------------------------------------- Big Picture scenery
 
-// One gondola: a hanger bar, a colored frame, and the game icon.
-// 'size' is 4096 for normal size. 'swingAngle' tilts the whole gondola like a
-// pendulum, turning it about the top end of its hanger bar.
-// 'brightness' is 0 (black) to 31 (full).
-static void drawTile(int x, int y, int z, int size, int swingAngle, int iconTexture, u16 frameColor, int brightness) {
-	glPushMatrix();
-	// Step 1: move to the middle of the tile.
-	moveOrigin(x, y, z);
-	// Step 2: tilt it about the top of its hanger bar: move up to that point,
-	// turn, and move back down. With no tilt the two moves cancel out.
-	int pivotY = mulf32(TILE_SIZE / 2 + HANGER_LENGTH, size);
-	moveOrigin(0, pivotY, 0);
-	glRotateZi(swingAngle);
-	moveOrigin(0, -pivotY, 0);
-	// Step 3: grow or shrink it.
-	glScalef32(size, size, UNITS(1));
+// Moves the light bars and the rising squares forward by one frame.
+static void updateBigPictureScenery(void) {
+	// The light bars drift to the right. Past x = 15 a bar jumps back to x = -15.
+	for (int bar = 0; bar < LIGHT_BAR_COUNT; bar++) {
+		lightBarX[bar] = lightBarX[bar] + LIGHT_BAR_SPEED / 60;
+		if (lightBarX[bar] > UNITS(15)) {
+			lightBarX[bar] = UNITS(-15);
+		}
+	}
+	// The squares rise. Past y = 5 a square jumps back to y = -5.
+	for (int i = 0; i < RISING_SQUARE_COUNT; i++) {
+		risingSquares[i].y = risingSquares[i].y + risingSquares[i].speed / 60;
+		if (risingSquares[i].y > UNITS(5)) {
+			risingSquares[i].y = UNITS(-5);
+		}
+	}
+}
 
-	// the bar the gondola hangs from, just behind the frame
-	drawQuad(0, TILE_SIZE / 2 + HANGER_LENGTH / 2, UNITS(-0.1), UNITS(0.08), HANGER_LENGTH, HANGER_COLOR);
-	// the frame, just behind the icon
-	drawQuad(0, 0, UNITS(-0.05), TILE_SIZE, TILE_SIZE, frameColor);
+// The faint slanted light bars, far in the back. They are see-through.
+static void drawLightBars(void) {
+	glPolyFmt(POLY_ALPHA(LIGHT_BAR_SOLID) | POLY_CULL_NONE | POLY_ID(LIGHT_BAR_POLYGON_ID));
+	for (int bar = 0; bar < LIGHT_BAR_COUNT; bar++) {
+		glPushMatrix();
+		// Each bar stands 0.1 units in front of the one before it, and is
+		// slanted by turning it about its middle.
+		moveOrigin(lightBarX[bar], 0, LIGHT_BAR_Z + bar * UNITS(0.1));
+		glRotateZi(LIGHT_BAR_TILT);
+		drawQuad(0, 0, 0, LIGHT_BAR_WIDTH, LIGHT_BAR_HEIGHT, LIGHT_BAR_COLOR);
+		glPopMatrix(1);
+	}
+}
 
-	// the icon, with the picture stretched over the rectangle.
-	// If the picture is not ready yet, draw a plain dark square for now.
-	int half = TILE_ICON_SIZE / 2;
-	if (iconTexture == 0) {
-		drawQuad(0, 0, 0, TILE_ICON_SIZE, TILE_ICON_SIZE, ICON_BACK_COLOR);
-	} else {
-		glBindTexture(0, iconTexture);
-		glColor(RGB15(brightness, brightness, brightness));
-		glBegin(GL_QUADS);
-		glTexCoord2t16(inttot16(0), inttot16(0));
-		vertex(-half, half, 0);
-		glTexCoord2t16(inttot16(0), inttot16(ICON_SIZE));
-		vertex(-half, -half, 0);
-		glTexCoord2t16(inttot16(ICON_SIZE), inttot16(ICON_SIZE));
-		vertex(half, -half, 0);
-		glTexCoord2t16(inttot16(ICON_SIZE), inttot16(0));
-		vertex(half, half, 0);
-		glEnd();
-		glBindTexture(0, 0);
+// The small rising squares, in front of the light bars. They are see-through.
+static void drawRisingSquares(void) {
+	glPolyFmt(POLY_ALPHA(RISING_SQUARE_SOLID) | POLY_CULL_NONE | POLY_ID(RISING_SQUARE_POLYGON_ID));
+	for (int i = 0; i < RISING_SQUARE_COUNT; i++) {
+		drawQuad(risingSquares[i].x, risingSquares[i].y, risingSquares[i].z, RISING_SQUARE_SIZE, RISING_SQUARE_SIZE, RISING_SQUARE_COLOR);
+	}
+}
+
+// The floor line during the splash, in place of the wheel's bulbs. These are
+// solid shapes in front of the veil, so they shine through it at full
+// brightness, like the bulbs do.
+static void drawSplashFloor(void) {
+	// Step 1: while the splash shows, the floor line is 13 dashes in a row,
+	// with the row's middle at x = 0. They light up one by one from the left.
+	if (splashLitBulbs >= 0) {
+		for (int dash = 0; dash < SPLASH_BULB_COUNT; dash++) {
+			int x = (dash - SPLASH_BULB_COUNT / 2) * FLOOR_DASH_SPACING;
+			u16 color = skin().dimFrame;
+			if (dash < splashLitBulbs) {
+				color = skin().accent;
+			}
+			drawQuad(x, FLOOR_Y, FLOOR_Z, FLOOR_DASH_WIDTH, FLOOR_DASH_HEIGHT, color);
+		}
+		return;
 	}
 
+	// Step 2: after the splash, while the veil lifts, it is one solid line that
+	// thins from the dashes' height down to the floor line's, in step with the veil.
+	int veil = tweenValue(veilSolid);
+	if (veil > 0) {
+		int height = FLOOR_HEIGHT + (FLOOR_DASH_HEIGHT - FLOOR_HEIGHT) * veil / VEIL_SOLID;
+		drawQuad(0, FLOOR_Y, FLOOR_Z, FLOOR_WIDTH, height, skin().accent);
+	}
+}
+
+// The normal floor line, see-through. Not while the splash or its veil is
+// there: drawSplashFloor draws the floor line then.
+static void drawFloorLine(void) {
+	if (splashLitBulbs >= 0 || tweenValue(veilSolid) > 0) {
+		return;
+	}
+	glPolyFmt(POLY_ALPHA(FLOOR_SOLID) | POLY_CULL_NONE | POLY_ID(FLOOR_POLYGON_ID));
+	drawQuad(0, FLOOR_Y, FLOOR_Z, FLOOR_WIDTH, FLOOR_HEIGHT, skin().accent);
+}
+
+// ---------------------------------------------------------------- game tiles
+
+// A game's icon picture, stretched over a square 1.14 units wide whose middle
+// is at (0, middleY). 'upsideDown' flips the picture top to bottom, for the
+// reflections. The color set before this tints the picture (white shows it as it is).
+static void drawIconPicture(int iconTexture, int middleY, bool upsideDown) {
+	// Step 1: which row of the picture goes along the top edge, and which along the bottom edge.
+	int topRow = 0;
+	int bottomRow = ICON_SIZE;
+	if (upsideDown) {
+		topRow = ICON_SIZE;
+		bottomRow = 0;
+	}
+	// Step 2: the square, with the picture's corners pinned to its corners.
+	int half = TILE_ICON_SIZE / 2;
+	glBindTexture(0, iconTexture);
+	glBegin(GL_QUADS);
+	glTexCoord2t16(inttot16(0), inttot16(topRow));
+	vertex(-half, middleY + half, 0);
+	glTexCoord2t16(inttot16(0), inttot16(bottomRow));
+	vertex(-half, middleY - half, 0);
+	glTexCoord2t16(inttot16(ICON_SIZE), inttot16(bottomRow));
+	vertex(half, middleY - half, 0);
+	glTexCoord2t16(inttot16(ICON_SIZE), inttot16(topRow));
+	vertex(half, middleY + half, 0);
+	glEnd();
+	glBindTexture(0, 0);
+}
+
+// A tile's colored frame with the game icon on it, with its middle on the
+// drawing origin. 'brightness' is 0 (black) to 31 (full).
+static void drawFrameAndIcon(int iconTexture, u16 frameColor, int brightness) {
+	// the frame, just behind the icon
+	drawQuad(0, 0, UNITS(-0.05), TILE_SIZE, TILE_SIZE, frameColor);
+	// the icon. If the picture is not ready yet, draw a plain dark square for now.
+	if (iconTexture == 0) {
+		drawQuad(0, 0, 0, TILE_ICON_SIZE, TILE_ICON_SIZE, skin().iconBack);
+	} else {
+		glColor(RGB15(brightness, brightness, brightness));
+		drawIconPicture(iconTexture, 0, false);
+	}
+}
+
+// Night Park: one gondola, a hanger bar above a tile.
+// 'place.turn' tilts the whole gondola like a pendulum, turning it about the
+// top end of its hanger bar.
+static void drawGondola(const TilePlace& place, int iconTexture, u16 frameColor, int brightness) {
+	glPushMatrix();
+	// Step 1: move to the middle of the tile.
+	moveOrigin(place.x, place.y, place.z);
+	// Step 2: tilt it about the top of its hanger bar: move up to that point,
+	// turn, and move back down. With no tilt the two moves cancel out.
+	int pivotY = mulf32(TILE_SIZE / 2 + HANGER_LENGTH, place.size);
+	moveOrigin(0, pivotY, 0);
+	glRotateZi(place.turn);
+	moveOrigin(0, -pivotY, 0);
+	// Step 3: grow or shrink it.
+	glScalef32(place.size, place.size, UNITS(1));
+
+	// Step 4: the bar the gondola hangs from, just behind the frame, then the tile.
+	drawQuad(0, TILE_SIZE / 2 + HANGER_LENGTH / 2, UNITS(-0.1), UNITS(0.08), HANGER_LENGTH, HANGER_COLOR);
+	drawFrameAndIcon(iconTexture, frameColor, brightness);
+
 	glPopMatrix(1);
+}
+
+// Big Picture: moves the drawing origin to the middle of a cover, turned and
+// grown like the cover. The cover and its reflection are both drawn from here.
+static void moveToCover(const TilePlace& place) {
+	moveOrigin(place.x, place.y, place.z);
+	glRotateYi(place.turn);
+	glScalef32(place.size, place.size, UNITS(1));
+}
+
+// Big Picture: one cover, a tile turned about the up-and-down axis by 'place.turn'.
+static void drawCover(const TilePlace& place, int iconTexture, u16 frameColor, int brightness) {
+	glPushMatrix();
+	moveToCover(place);
+	drawFrameAndIcon(iconTexture, frameColor, brightness);
+	glPopMatrix(1);
+}
+
+// Big Picture: the faded upside-down copies of the covers' icons, as if the
+// floor were shiny. Each one is drawn in its cover's own turned and grown
+// space, with its middle one frame size (1.3 units) below the cover's middle.
+// That mirrors the icon across the cover's bottom edge, which stands on the
+// floor line. They are see-through, so drawTiles wrote them down for later.
+static void drawReflections(void) {
+	for (int i = 0; i < reflectionCount; i++) {
+		int brightness = reflections[i].brightness;
+		glPolyFmt(POLY_ALPHA(reflections[i].solid) | POLY_CULL_NONE | POLY_ID(reflections[i].polygonId));
+		glPushMatrix();
+		moveToCover(reflections[i].place);
+		glColor(RGB15(brightness, brightness, brightness));
+		drawIconPicture(reflections[i].iconTexture, -TILE_SIZE, true);
+		glPopMatrix(1);
+	}
 }
 
 // Returns this game's grow-and-shrink entry, or nullptr if it has none.
@@ -827,7 +1104,7 @@ static TilePop* findPop(int gameNumber) {
 	return nullptr;
 }
 
-// When the tiles drop onto the wheel at the end of the splash: how far along
+// When the tiles drop into place at the end of the splash: how far along
 // this tile's drop is, 0 = just starting high above its place, 4096 = landed
 // (a little more for a moment, because the drop bounces a little past its place).
 // Returns -1 if its turn has not come yet.
@@ -857,26 +1134,91 @@ static int dropProgress(int fromCenter) {
 	return (ease(EASE_OUT_BACK, progress) * 3 + ease(EASE_OUT_CUBIC, progress)) / 4;
 }
 
-// Places every tile that can be on screen around the wheel, and works out
-// where the glow goes.
+// Night Park: where a tile goes on the Ferris wheel. 'offset' is how far it is
+// from the bottom of the wheel, in list positions (4096 = one game). 'amount'
+// and 'shown' say how selected it is (see drawTiles), and 'index' is its entry
+// in the list.
+static TilePlace placeOnWheel(int offset, int amount, int shown, int index) {
+	TilePlace place;
+	// Step 1: its place on the wheel. Angle 0 is the bottom, where the selected gondola sits.
+	int angle = mulf32(offset, WHEEL_STEP);
+	place.x = mulf32(WHEEL_RADIUS, sinLerp(angle));
+	place.y = WHEEL_CENTER_Y - mulf32(WHEEL_RADIUS, cosLerp(angle));
+
+	// Step 2: the selected one comes toward the camera, grows by 70 percent,
+	// and bobs gently up and down
+	place.z = mulf32(amount, SELECTED_FORWARD);
+	place.size = UNITS(1) + mulf32(amount, SELECTED_GROWTH);
+	int bob = mulf32(wave(ANGLE_PER_FRAME(2.4), 0), UNITS(0.06));
+	place.y = place.y + mulf32(shown, bob);
+
+	// Step 3: all gondolas swing together when the wheel moves. The others also
+	// sway a little all the time, each one out of step with its neighbors.
+	int sway = mulf32(wave(ANGLE_PER_FRAME(1.7), index * RADIANS(1)), RADIANS(0.04));
+	place.turn = gondolaSwing + mulf32(sway, UNITS(1) - shown);
+	return place;
+}
+
+// Big Picture: where a cover goes in the row on the floor. 'offset' and
+// 'amount' are the same as for placeOnWheel. The covers stand still: no bob,
+// no swing.
+static TilePlace placeInRow(int offset, int amount) {
+	TilePlace place;
+	// Step 1: 'bend' is the offset, kept between -1 and 1 game. Over that first
+	// step to each side, a cover moves out, steps back and turns to face the
+	// middle. Past it, the covers just line up.
+	int bend = offset;
+	if (bend > UNITS(1)) {
+		bend = UNITS(1);
+	}
+	if (bend < -UNITS(1)) {
+		bend = -UNITS(1);
+	}
+	place.x = mulf32(bend, ROW_FIRST_STEP) + mulf32(offset - bend, ROW_SPACING);
+	place.z = ROW_SELECTED_Z - mulf32(abs(bend), ROW_STEP_BACK);
+	place.turn = -mulf32(bend, ROW_TURN);
+
+	// Step 2: the selected one grows by 110 percent.
+	place.size = UNITS(1) + mulf32(amount, SELECTED_COVER_GROWTH);
+
+	// Step 3: its bottom edge stands on the floor line, however big it is.
+	place.y = FLOOR_Y + mulf32(TILE_SIZE / 2, place.size);
+	return place;
+}
+
+// Places every tile that can be on screen (round the wheel, or along the
+// row), and works out where the glow goes. In Big Picture it also writes down
+// the covers' reflections for drawReflections.
 static void drawTiles(const std::vector<int>& visibleGames) {
 	glowStrength = 0;
+	reflectionCount = 0;
 	int gameCount = visibleGames.size();
 	if (gameCount == 0) {
 		return;
 	}
-	// the list position at the bottom of the wheel right now, and the
-	// whole-number list position nearest to it
+	bool bigPicture = (skinNumber() == BIG_PICTURE);
+	// the list position at the selected spot right now (the bottom of the
+	// wheel, or the middle of the row), and the whole-number list position
+	// nearest to it
 	int wheelPos = tweenValue(wheelTween);
 	int nearest = (wheelPos + UNITS(0.5)) >> 12;
 	// how far the selected tile is dipped back and flown forward (both 0 when
 	// no game is starting and the menu is not coming back from one)
 	int dip = tweenValue(tileDip);
 	int fly = tweenValue(launchFly);
+	// How far from the selected spot a tile can be and still get drawn. On the
+	// wheel a tile 4 steps away is above the screen. In the row a cover 4 steps
+	// away still shows a few pixels at the edge, and one 4.3 steps away is gone,
+	// so the row goes half a step further. That is as far as this loop reaches.
+	int farthest = UNITS(TILES_EACH_SIDE);
+	if (bigPicture) {
+		farthest = UNITS(TILES_EACH_SIDE) + UNITS(0.5);
+	}
 
 	for (int step = -TILES_EACH_SIDE; step <= TILES_EACH_SIDE; step++) {
 		// Step 1: which game sits at this spot?
-		int index = nearest + step;
+		int listPosition = nearest + step;
+		int index = listPosition;
 		if (gameCount >= WRAP_MIN_GAMES) {
 			// wrap around: one past the last game is the first game again
 			index = index % gameCount;
@@ -887,36 +1229,31 @@ static void drawTiles(const std::vector<int>& visibleGames) {
 			continue;
 		}
 
-		// Step 2: how far is it from the bottom of the wheel? 0 = right at it.
-		int offset = ((nearest + step) << 12) - wheelPos;
-		if (abs(offset) >= UNITS(TILES_EACH_SIDE)) {
+		// Step 2: how far is it from the selected spot? 0 = right at it.
+		int offset = (listPosition << 12) - wheelPos;
+		if (abs(offset) >= farthest) {
 			continue;
 		}
 
-		// Step 3: its place on the wheel. Angle 0 is the bottom, where the selected gondola sits.
-		int angle = mulf32(offset, WHEEL_STEP);
-		int x = mulf32(WHEEL_RADIUS, sinLerp(angle));
-		int y = WHEEL_CENTER_Y - mulf32(WHEEL_RADIUS, cosLerp(angle));
-
-		// Step 4: its icon. This loads the icon if it is not loaded yet, even
+		// Step 3: its icon. This loads the icon if it is not loaded yet, even
 		// while the tiles are hidden during the splash, so the icons are ready
-		// by the time the tiles drop onto the wheel.
+		// by the time the tiles drop into place.
 		int gameNumber = visibleGames[index];
 		int iconTexture = iconTextureFor(gameNumber);
 
-		// Step 5: at the end of the splash the tiles drop onto the wheel, one
+		// Step 4: at the end of the splash the tiles drop into place, one
 		// after another. Until then they are hidden, and so is a tile whose turn
 		// to drop has not come yet. 'dropped' says how far along its drop is
 		// (4096 = in place, which is what it is when nothing is dropping).
 		if (tilesHidden) {
 			continue;
 		}
-		int dropped = dropProgress((nearest + step) - dropCenter);
+		int dropped = dropProgress(listPosition - dropCenter);
 		if (dropped < 0) {
 			continue;
 		}
 
-		// Step 6: how selected is it? 'amount' is 0 for a normal tile and 4096
+		// Step 5: how selected is it? 'amount' is 0 for a normal tile and 4096
 		// for the selected one, and goes a little over 4096 while it grows.
 		// 'shown' is the same but kept between 0 and 4096, for the things
 		// that should not shoot past.
@@ -933,65 +1270,92 @@ static void drawTiles(const std::vector<int>& visibleGames) {
 			shown = UNITS(1);
 		}
 
-		// Step 7: the selected one comes toward the camera, grows by 70 percent,
-		// and bobs gently up and down
-		int z = mulf32(amount, SELECTED_FORWARD);
-		int size = UNITS(1) + mulf32(amount, SELECTED_GROWTH);
-		int bob = mulf32(wave(ANGLE_PER_FRAME(2.4), 0), UNITS(0.06));
-		y = y + mulf32(shown, bob);
-		// All gondolas swing together when the wheel moves. The others also
-		// sway a little all the time, each one out of step with its neighbors.
-		int sway = mulf32(wave(ANGLE_PER_FRAME(1.7), index * RADIANS(1)), RADIANS(0.04));
-		int swingAngle = gondolaSwing + mulf32(sway, UNITS(1) - shown);
+		// Step 6: its place, size and turn, on the wheel or in the row.
+		TilePlace place;
+		if (bigPicture) {
+			place = placeInRow(offset, amount);
+		} else {
+			place = placeOnWheel(offset, amount, shown, index);
+		}
 
-		// Step 8: while a game is starting, the selected tile makes its launch
+		// Step 7: while a game is starting, the selected tile makes its launch
 		// moves. Coming back from a game, it uses the dip too, to grow back from
 		// a little small and a little far away.
 		if (gameNumber == selectedGame && (dip != 0 || fly != 0)) {
 			// the dip: a little smaller, and a little away from the camera
-			size = size - mulf32(size, mulf32(dip, DIP_SHRINK));
-			z = z - mulf32(dip, DIP_DEPTH);
+			place.size = place.size - mulf32(place.size, mulf32(dip, DIP_SHRINK));
+			place.z = place.z - mulf32(dip, DIP_DEPTH);
 			// the fly: much bigger, and toward the camera
-			size = size + mulf32(size, mulf32(fly, FLY_GROWTH));
-			z = z + mulf32(fly, FLY_FORWARD);
+			place.size = place.size + mulf32(place.size, mulf32(fly, FLY_GROWTH));
+			place.z = place.z + mulf32(fly, FLY_FORWARD);
 			// It also moves to the middle of the screen (y = 0), so it fills the
-			// screen evenly. This takes the bob away along with the rest of y.
-			y = y - mulf32(y, fly);
-			// and it stops swinging, so it flies straight
-			swingAngle = swingAngle - mulf32(swingAngle, fly);
+			// screen evenly. On the wheel this takes the bob away along with the
+			// rest of y. In the row the cover lifts off the floor.
+			place.y = place.y - mulf32(place.y, fly);
+			// and it stops swinging (or turning), so it flies straight
+			place.turn = place.turn - mulf32(place.turn, fly);
 		}
 
-		// Step 9: a dropping tile is still above its place: 5.5 units at the
+		// Step 8: a dropping tile is still above its place: 5.5 units at the
 		// start of its drop, then less and less. Near the end it goes a little
 		// below its place and comes back up (the small bounce).
-		y = y + DROP_HEIGHT - mulf32(DROP_HEIGHT, dropped);
+		place.y = place.y + DROP_HEIGHT - mulf32(DROP_HEIGHT, dropped);
 
-		// Step 10: far tiles are darker, and the selected frame uses the accent color.
+		// Step 9: far tiles are darker, and the selected frame uses the accent color.
 		int brightness = 16 + ((shown * 15) >> 12);
-		u16 frameColor = DIM_FRAME_COLOR;
+		u16 frameColor = skin().dimFrame;
 		if (shown > UNITS(0.5)) {
-			frameColor = ACCENT_COLOR;
+			frameColor = skin().accent;
 		}
 
-		drawTile(x, y, z, size, swingAngle, iconTexture, frameColor, brightness);
+		if (bigPicture) {
+			drawCover(place, iconTexture, frameColor, brightness);
+		} else {
+			drawGondola(place, iconTexture, frameColor, brightness);
+		}
+
+		// Step 10: the glow and the reflection come in as the tile lands
+		// ('landed' is how far its drop is along, without the bounce past the end).
+		// When the selected tile flies at the camera, both fade out twice as
+		// fast as it flies, so they are gone halfway through the fly.
+		int landed = dropped;
+		if (landed > UNITS(1)) {
+			landed = UNITS(1);
+		}
+		int flyLeft = UNITS(1);
+		if (gameNumber == selectedGame) {
+			flyLeft = UNITS(1) - 2 * fly;
+			if (flyLeft < 0) {
+				flyLeft = 0;
+			}
+		}
 
 		// Step 11: the glow sits just behind the selected game's tile, and gets
-		// stronger as the tile grows. When the tile flies at the camera, the glow
-		// fades out twice as fast, so it is gone halfway through the fly.
-		// While the tile drops onto the wheel, the glow comes in with it.
+		// stronger as the tile grows.
 		if (gameNumber == selectedGame) {
-			glowX = x;
-			glowY = y;
-			glowZ = z - UNITS(0.2);
-			int glowLeft = UNITS(1) - 2 * fly;
-			if (glowLeft < 0) {
-				glowLeft = 0;
+			glowX = place.x;
+			glowY = place.y;
+			glowZ = place.z - UNITS(0.2);
+			glowStrength = mulf32(mulf32(shown, flyLeft), landed);
+		}
+
+		// Step 12: Big Picture: write down the cover's reflection, to be drawn
+		// with the see-through shapes. It needs the icon's picture, and is
+		// skipped while it is too faint to see (the 3D chip treats 0 as
+		// "draw outlines only").
+		int reflectionSolid = (REFLECTION_SOLID * mulf32(flyLeft, landed)) >> 12;
+		if (bigPicture && iconTexture != 0 && reflectionSolid >= 1) {
+			Reflection& reflection = reflections[reflectionCount];
+			reflection.place = place;
+			reflection.iconTexture = iconTexture;
+			reflection.brightness = brightness;
+			reflection.solid = reflectionSolid;
+			// every other one uses the second polygon ID (see REFLECTION_ODD_POLYGON_ID)
+			reflection.polygonId = REFLECTION_POLYGON_ID;
+			if (listPosition % 2 != 0) {
+				reflection.polygonId = REFLECTION_ODD_POLYGON_ID;
 			}
-			int landed = dropped;
-			if (landed > UNITS(1)) {
-				landed = UNITS(1);
-			}
-			glowStrength = mulf32(mulf32(shown, glowLeft), landed);
+			reflectionCount = reflectionCount + 1;
 		}
 	}
 }
@@ -1011,7 +1375,7 @@ static void drawGlow(void) {
 
 	glPolyFmt(POLY_ALPHA(solid) | POLY_CULL_NONE | POLY_ID(GLOW_POLYGON_ID));
 	glBindTexture(0, glowTexture);
-	glColor(ACCENT_COLOR);   // the white texture takes on this color
+	glColor(skin().accent);   // the white texture takes on this color
 	glBegin(GL_QUADS);
 	glTexCoord2t16(inttot16(0), inttot16(0));
 	vertex(glowX - half, glowY + half, glowZ);
@@ -1094,16 +1458,22 @@ static void drawTextPanels(void) {
 
 // ---------------------------------------------------------------- the splash
 
-// The dark see-through veil that hangs over the park during the splash. It is
-// one big rectangle just in front of the wheel's hub and just behind its bulbs,
-// so it darkens everything except the bulbs (and the tiles, which are hidden then).
+// The dark see-through veil that hangs over the scenery during the splash. It
+// is one big rectangle. In Night Park it hangs just in front of the wheel's
+// hub and just behind its bulbs, so it darkens everything except the bulbs
+// (and the tiles, which are hidden then). In Big Picture it hangs behind the
+// covers and the floor line, in front of the light bars and rising squares.
 static void drawVeil(void) {
 	int solid = tweenValue(veilSolid);
 	if (solid < 1) {
 		return;   // the 3D chip treats 0 as "draw outlines only", so skip it
 	}
+	int z = WHEEL_Z + UNITS(0.1);
+	if (skinNumber() == BIG_PICTURE) {
+		z = BIG_PICTURE_VEIL_Z;
+	}
 	glPolyFmt(POLY_ALPHA(solid) | POLY_CULL_NONE | POLY_ID(VEIL_POLYGON_ID));
-	drawQuad(0, 0, WHEEL_Z + UNITS(0.1), UNITS(16), UNITS(12), VEIL_COLOR);
+	drawQuad(0, 0, z, UNITS(16), UNITS(12), skin().veil);
 }
 
 // One word of the logo: its 256x32 picture, with its middle on screen pixel
@@ -1323,7 +1693,7 @@ void sceneStep(const std::vector<int>& visibleGames, int selectedIndex, bool hel
 	tweenStep(launchFly);
 
 	// Step 5: the boot splash: the logo, the veil, the panels behind the text,
-	// and the tiles dropping onto the wheel. Once the last tile has landed,
+	// and the tiles dropping into place. Once the last tile has landed,
 	// the drop is over.
 	tweenStep(logoSize);
 	tweenStep(logoSolid);
@@ -1337,8 +1707,13 @@ void sceneStep(const std::vector<int>& visibleGames, int selectedIndex, bool hel
 		}
 	}
 
-	// Step 6: the fireworks.
-	updateFireworks();
+	// Step 6: the scenery of the look in use: the fireworks in Night Park, the
+	// light bars and rising squares in Big Picture.
+	if (skinNumber() == BIG_PICTURE) {
+		updateBigPictureScenery();
+	} else {
+		updateFireworks();
+	}
 }
 
 // The launch moves start from wherever the tile is right now, so nothing jumps
@@ -1406,11 +1781,11 @@ void sceneSwingGondolas(void) {
 }
 
 void sceneSplashStart(void) {
-	// Step 1: the dark veil hangs over the park, and the panels behind the
+	// Step 1: the dark veil hangs over the scenery, and the panels behind the
 	// text are gone.
 	tweenSet(veilSolid, VEIL_SOLID);
 	tweenSet(textPanelsShown, 0);
-	// Step 2: the wheel is empty, and all its bulbs are off.
+	// Step 2: there are no game tiles, and all the splash lights are off.
 	tilesHidden = true;
 	splashLitBulbs = 0;
 	// Step 3: "ZACH JAKE" pops in, shooting a little past its full size and
@@ -1425,7 +1800,7 @@ void sceneSplashShowMenuWord(void) {
 }
 
 void sceneSplashBulbs(int litCount) {
-	// keep it between none and all of the bulbs on the lower half
+	// keep it between none and all of the 13 lights
 	if (litCount < 0) {
 		litCount = 0;
 	}
@@ -1446,7 +1821,8 @@ void sceneSplashEnd(void) {
 	tweenAim(logoSolid, 0, LOGO_FADE_FRAMES, LINEAR);
 	tweenAim(menuWordSolid, 0, LOGO_FADE_FRAMES, LINEAR);
 	tweenAim(veilSolid, 0, VEIL_LIFT_FRAMES, LINEAR);
-	// Step 2: the bulbs blink as usual again.
+	// Step 2: no more splash lights: the wheel's bulbs blink as usual again,
+	// and in Big Picture the floor line thins back to normal as the veil lifts.
 	splashLitBulbs = -1;
 }
 
@@ -1484,19 +1860,35 @@ void sceneDraw(const std::vector<int>& visibleGames) {
 	glPolyFmt(POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(0));
 	glBindTexture(0, 0);
 
-	drawSky();
-	drawStars();
-	drawFireworks();
-	drawGroundAndTents();
-	// the wheel turns by one slot for every game the list moves
-	drawWheel(-mulf32(tweenValue(wheelTween), WHEEL_STEP));
+	bool bigPicture = (skinNumber() == BIG_PICTURE);
+	if (bigPicture) {
+		drawSky(BIG_SKY_TOP_COLOR, BIG_SKY_BOTTOM_COLOR);
+		drawSplashFloor();
+	} else {
+		drawSky(SKY_TOP_COLOR, SKY_BOTTOM_COLOR);
+		drawStars();
+		drawFireworks();
+		drawGroundAndTents();
+		// the wheel turns by one slot for every game the list moves
+		drawWheel(-mulf32(tweenValue(wheelTween), WHEEL_STEP));
+	}
 	drawTiles(visibleGames);
 
 	// Step 3: see-through shapes. The 3D chip draws these after all the solid
-	// ones, in the order they are sent: the splash's veil, the glow, then the
-	// panels behind the text and the splash's logo, which both use a flat
-	// camera that works in screen pixels.
+	// ones, in the order they are sent, so they go from back to front: in Big
+	// Picture the light bars and rising squares first, then the splash's veil,
+	// then in Big Picture the reflections and the floor line, then the glow,
+	// and last the panels behind the text and the splash's logo, which both use
+	// a flat camera that works in screen pixels.
+	if (bigPicture) {
+		drawLightBars();
+		drawRisingSquares();
+	}
 	drawVeil();
+	if (bigPicture) {
+		drawReflections();
+		drawFloorLine();
+	}
 	drawGlow();
 	useScreenPixelCamera();
 	drawTextPanels();

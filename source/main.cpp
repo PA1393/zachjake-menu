@@ -1,16 +1,18 @@
 // Zach Jake Menu - a custom home menu for the Nintendo DSi.
 //
-// Top screen:    a 3D night park where the games ride a Ferris wheel (scene.cpp),
-//                with the clock, battery and the selected game's name over it.
+// Top screen:    a 3D scene with the games in it (scene.cpp), with the clock,
+//                battery and the selected game's name over it. There are two
+//                looks: Night Park (the games ride a Ferris wheel) and Big
+//                Picture (a row of covers on a shiny floor). See skin.h.
 // Bottom screen: tabs for each system, the game list, and touch buttons (bottom.cpp).
 //
-// Controls: D-pad = turn the wheel (past the last game it comes round to the first),
+// Controls: D-pad = pick a game (past the last game it comes round to the first),
 //           L/R = change tab, A = play, X = favorite, Y = sort by name/recent,
 //           START = settings, B = back. B during the launch animation calls it off.
 //           Hold SELECT to see how fast the menu is running.
 //           Any button or a tap skips the splash that shows when the DSi is switched on.
 // Touch:    tap a tab to switch to it, tap a game to pick it, tap it again to play.
-//           The FAVE, MENU and PLAY buttons do the same as X, START and A.
+//           FAVE and PLAY do the same as X and A. LOOK switches between the two looks.
 #include <nds.h>
 #include <stdio.h>
 #include <string.h>
@@ -341,6 +343,30 @@ static void rescan(void (*progress)(const char* folder, int found)) {
 	buildList(settings.lastPath);
 }
 
+// ---------------------------------------------------------------- frame counting and screen brightness
+
+// Counts screen refreshes (60 a second), so the animation keeps its speed
+// even if drawing a frame takes too long now and then.
+static volatile u32 refreshCount = 0;
+static void onScreenRefresh(void) {
+	refreshCount = refreshCount + 1;
+}
+
+// How bright both screens are: -4096 = black, 0 = normal, 4096 = white.
+static Tween screenFade;
+
+// Sets both screens' brightness from screenFade. Its -4096 to 4096 becomes
+// the brightness levels -16 to 16, rounded to the nearest level.
+static void showScreenFade(void) {
+	int fadeLevel = (tweenValue(screenFade) * 16 + 2048) >> 12;
+	setScreenFade(fadeLevel);
+}
+
+// Switching looks fades both screens through white (docs/feel.md, "5.
+// Switching looks"). This is how long the fade to white takes. The rest of
+// the switch is further down, under "switching looks".
+static const int SKIN_SWITCH_FADE_OUT_FRAMES = 14;
+
 // ---------------------------------------------------------------- settings
 
 // Makes the whole top text layer see-through again, so the 3D scene shows.
@@ -365,13 +391,28 @@ static void restartConsole(void) {
 	exit(0);
 }
 
-static void settingsMenu(void) {
-	enum { S_CPU, S_DSMODE, S_RESCAN, S_EMUS, S_RESTART, S_ABOUT, S_BACK, S_COUNT };
+// Fades both screens to white and waits until they are. For screens that stand
+// still while they fade (the settings screen).
+static void fadeToWhiteAndWait(int frames) {
+	tweenAim(screenFade, 4096, frames, EASE_IN_CUBIC);
+	while (pmMainLoop() && !tweenDone(screenFade)) {
+		swiWaitForVBlank();
+		tweenStep(screenFade);
+		showScreenFade();
+	}
+}
+
+// Shows the settings screen until the player leaves it. Returns true if the
+// player asked for the other look: then both screens are white when it
+// returns, and the caller switches looks and fades the menu back in.
+static bool settingsMenu(void) {
+	enum { S_LOOK, S_CPU, S_DSMODE, S_RESCAN, S_EMUS, S_RESTART, S_ABOUT, S_BACK, S_COUNT };
 	int item = 0;
 	waitRelease();
 	while (pmMainLoop()) {
 		const char* labels[S_COUNT];
 		std::string values[S_COUNT];
+		labels[S_LOOK] = "Look";            values[S_LOOK] = skin().name;
 		labels[S_CPU] = "Fast CPU (DSi)";   values[S_CPU] = settings.fastCpu ? "On" : "Off";
 		labels[S_DSMODE] = "DS games open with"; values[S_DSMODE] = settings.dsGamesUseBootstrap ? "nds-bootstrap" : "Direct";
 		labels[S_RESCAN] = "Find games again";
@@ -381,6 +422,7 @@ static void settingsMenu(void) {
 		labels[S_BACK] = "Back";
 
 		static const char* help[S_COUNT] = {
+			"Switch between the two looks: Night Park and Big Picture.",
 			"Runs the menu at the DSi's full 133 MHz speed so it feels snappier. Only works in DSi mode.",
 			"nds-bootstrap runs DS game files from the SD card (needs TWiLight Menu++ installed). "
 			"Direct only works for homebrew apps.",
@@ -433,6 +475,9 @@ static void settingsMenu(void) {
 		if (pick < 0) continue;
 		waitRelease();
 		switch (pick) {
+		case S_LOOK:
+			fadeToWhiteAndWait(SKIN_SWITCH_FADE_OUT_FRAMES);
+			return true;
 		case S_CPU:
 			settings.fastCpu = !settings.fastCpu;
 			if (isDSiMode()) setCpuClock(settings.fastCpu);
@@ -444,7 +489,7 @@ static void settingsMenu(void) {
 			break;
 		case S_RESCAN:
 			rescan(scanProgress);
-			return;
+			return false;
 		case S_EMUS: {
 			std::string text;
 			for (int s = 0; s < SYS_COUNT; s++) {
@@ -464,28 +509,10 @@ static void settingsMenu(void) {
 			      "Free software (GPL). Uses code from devkitPro's Homebrew Menu.");
 			break;
 		case S_BACK:
-			return;
+			return false;
 		}
 	}
-}
-
-// ---------------------------------------------------------------- frame counting and screen brightness
-
-// Counts screen refreshes (60 a second), so the animation keeps its speed
-// even if drawing a frame takes too long now and then.
-static volatile u32 refreshCount = 0;
-static void onScreenRefresh(void) {
-	refreshCount = refreshCount + 1;
-}
-
-// How bright both screens are: -4096 = black, 0 = normal, 4096 = white.
-static Tween screenFade;
-
-// Sets both screens' brightness from screenFade. Its -4096 to 4096 becomes
-// the brightness levels -16 to 16, rounded to the nearest level.
-static void showScreenFade(void) {
-	int fadeLevel = (tweenValue(screenFade) * 16 + 2048) >> 12;
-	setScreenFade(fadeLevel);
+	return false;
 }
 
 // ---------------------------------------------------------------- boot splash
@@ -871,6 +898,64 @@ static void stepHandOff(void) {
 	}
 }
 
+// ---------------------------------------------------------------- switching looks
+
+// Makes both screens show the look picked with useSkin. Only call it while
+// nobody can see the screens (both white), or before anything is shown.
+static void showSkin(void) {
+	sceneSkinChanged();
+	bottomSkinChanged();
+	headerDirty = true;
+	titleDirty = true;
+}
+
+// Switching looks is a short animation (docs/feel.md, "5. Switching looks"),
+// counted in frames from the tap on LOOK. There are 60 frames in a second.
+// - Frames 0 to 14: both screens fade to white, ease-in
+//   (SKIN_SWITCH_FADE_OUT_FRAMES, further up).
+// - Frame 16: the screens have been white for a moment. The other look is
+//   picked, saved, and loaded on both screens.
+static const int SKIN_SWITCH_SWAP_FRAME = 16;
+// - Frames 16 to 26: the menu runs under full white. The top screen loads its
+//   game icons again (one per frame, 9 tiles) and the bottom screen repaints
+//   its list rows (one per frame), so nothing pops in during the fade.
+// - Frames 26 to 46: both screens fade from white to normal, ease-out.
+static const int SKIN_SWITCH_FADE_IN_START = 26;
+static const int SKIN_SWITCH_FADE_IN_FRAMES = 20;
+// Frames since the switch started, or -1 when no switch is running.
+static int skinSwitchFrame = -1;
+// True once this switch has loaded the other look.
+static bool skinSwitchSwapped = false;
+
+// Moves the switch forward by one frame, and starts its fade in on time.
+static void stepSkinSwitch(void) {
+	if (skinSwitchFrame < 0) {
+		return;
+	}
+	skinSwitchFrame = skinSwitchFrame + 1;
+	if (skinSwitchFrame == SKIN_SWITCH_FADE_IN_START) {
+		tweenStart(screenFade, 4096, 0, SKIN_SWITCH_FADE_IN_FRAMES, EASE_OUT_CUBIC);
+	}
+	if (skinSwitchFrame == SKIN_SWITCH_FADE_IN_START + SKIN_SWITCH_FADE_IN_FRAMES) {
+		skinSwitchFrame = -1;
+	}
+}
+
+// Once the screens have been white for a moment, loads the other look. The
+// main loop calls this after it has set the screens' brightness, so the
+// screens really are white by now. Saving to the SD card and repainting take
+// a few frames, all under white.
+static void swapSkinUnderWhite(void) {
+	if (skinSwitchFrame < SKIN_SWITCH_SWAP_FRAME || skinSwitchSwapped) {
+		return;
+	}
+	useSkin((skinNumber() + 1) % SKIN_COUNT);
+	settings.skin = skinNumber();
+	saveSettings();
+	showSkin();
+	skinSwitchSwapped = true;
+}
+
 // ---------------------------------------------------------------- actions
 
 // Each of these is one thing the player can do. The real buttons and the touch
@@ -912,6 +997,25 @@ static void toggleSelectedFavorite(void) {
 	}
 }
 
+// Starts switching to the other look. The main loop runs the switch.
+static void startSkinSwitch(void) {
+	// During the hand off from the splash parts of the screens are still
+	// hidden or faded, so the switch waits until the menu has fully arrived.
+	if (handOffRunning || skinSwitchFrame >= 0) {
+		return;
+	}
+	// the last launch failed, and its message has not been shown yet
+	if (!launchError.empty()) {
+		return;
+	}
+	// the menu is still coming back from a game: finish that first
+	endReturn();
+	bottomPressButton(TAP_LOOK);
+	tweenAim(screenFade, 4096, SKIN_SWITCH_FADE_OUT_FRAMES, EASE_IN_CUBIC);
+	skinSwitchFrame = 0;
+	skinSwitchSwapped = false;
+}
+
 // Opens the settings screen, and puts the menu back on both screens afterwards.
 static void openSettings(void) {
 	// The settings screen paints over both screens, and during the hand off
@@ -920,10 +1024,16 @@ static void openSettings(void) {
 	if (handOffRunning) {
 		return;
 	}
-	bottomPressButton(TAP_MENU);
-	settingsMenu();
+	bool otherLookAsked = settingsMenu();
 	buildList();
 	showMenuAgain();
+	// "Look" was picked: the settings screen has faded to white already. Join
+	// the switch at the point where the screens are white, so the main loop
+	// loads the other look and fades the menu in with it.
+	if (otherLookAsked) {
+		skinSwitchFrame = SKIN_SWITCH_SWAP_FRAME;
+		skinSwitchSwapped = false;
+	}
 }
 
 // After a tab change, the wheel starts 1.5 games to the side and turns onto the
@@ -960,8 +1070,8 @@ static void handleTouch(void) {
 		}
 	} else if (tap == TAP_FAVE) {
 		toggleSelectedFavorite();
-	} else if (tap == TAP_MENU) {
-		openSettings();
+	} else if (tap == TAP_LOOK) {
+		startSkinSwitch();
 	} else if (tap == TAP_PLAY) {
 		startSelectedGame();
 	}
@@ -1001,6 +1111,7 @@ int main(int argc, char** argv) {
 	// The settings are read by now, so the saved look can be picked. Nothing
 	// has been shown yet (both screens are still white).
 	useSkin(settings.skin);
+	showSkin();
 
 	// When a game or app exits, come back to this menu (not /BOOT.NDS)
 	struct stat st;
@@ -1084,6 +1195,9 @@ int main(int argc, char** argv) {
 			if ((down & KEY_B) && !screensWhite) {
 				callOffLaunch(LAUNCH_CANCEL_FADE_FRAMES);
 			}
+		} else if (skinSwitchFrame >= 0) {
+			// The look is being switched: every button and tap is ignored until
+			// the menu is back (three quarters of a second).
 		} else {
 			if (rep & (KEY_UP | KEY_LEFT)) {
 				moveSel(-1);
@@ -1130,6 +1244,7 @@ int main(int argc, char** argv) {
 			stepLaunch();
 			stepReturn();
 			stepHandOff();
+			stepSkinSwitch();
 		}
 
 		// ---- top screen: draw the 3D scene fresh
@@ -1193,6 +1308,9 @@ int main(int argc, char** argv) {
 		// moment, or, after a failed launch, say why once they are back to normal
 		finishLaunch();
 		showLaunchError();
+
+		// ---- switching looks: load the other look once the screens are white
+		swapSkinUnderWhite();
 
 		// ---- speed check: once a second, work out the numbers for the header
 		u32 workTicks = cpuGetTiming() - workStartTicks;

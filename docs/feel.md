@@ -49,6 +49,17 @@ Only when the DSi is switched on. Coming back from a game never shows it (see pa
 - Any button skips it after frame 30.
 - The menu looks for games on the SD card during the splash. If that takes longer than the splash, the bulbs and dots keep going until it is done, then the hand off starts.
 
+## 5. Switching looks (about 46 frames)
+
+The menu has two looks, Night Park and Big Picture. The LOOK button on the touch screen switches between them, and so does "Look" in the settings screen.
+
+- Both screens fade to white over 14 frames, ease-in.
+- The new look is loaded while the screens are white.
+- Both screens fade back in from white over 20 frames, ease-out.
+- The same game stays selected.
+
+Parts 1 to 4 apply to both looks. In Big Picture the row of covers glides the way the wheel turns, the selected cover pops, and the launch and the return are the same.
+
 ## Choices the rules leave open
 
 The rules above do not say these, so they were picked while building. Change them freely.
@@ -88,6 +99,25 @@ Boot splash:
 - Buttons work during the hand off. Only the settings screen and the sorting message wait until it is over, because they paint over both screens.
 - With no SD card there is no splash: the screens go straight from white to the empty park and the "No SD card" message.
 
+Switching looks:
+
+- The timeline, counted from the tap on LOOK: frames 0 to 14 fade to white, frame 16 load the other look (the screens have been white for a moment by then), frames 16 to 26 run the menu under white, frames 26 to 46 fade in.
+- The 10 frames under white are for the same reason as on a return from a game: the top screen loads its game icons one per frame and the bottom screen repaints its list rows one per frame. Without the wait they would pop in during the fade.
+- Loading the other look (saving the choice to the SD card, repainting the bottom screen's stripes) takes about 6 frames in one go. It happens under white, so nobody sees the menu stand still.
+- Every button and tap is ignored during the switch. LOOK itself waits until the hand off from the splash is over.
+- From the settings screen: "Look" fades the settings screen to white over the same 14 frames, closes it, and the menu fades in with the other look. So the settings screen is left behind, which also shows the result right away.
+- The chosen look is saved in `settings.ini` at the switch, so it is still picked after a restart and after a game.
+
+Big Picture:
+
+- The row of covers uses the same position, the same turn timings and the same "a touch past, then settle" as the wheel. Only where a cover is placed differs (the prototype's numbers: the selected cover in the middle, the others 2.3 units out and then 1.15 apart, turned 54 degrees and 2 units further back).
+- "A touch past" is the same share of one step as on the wheel (2.5 of 30 degrees there). In the row that comes to 6 pixels for the selected cover.
+- The selected cover grows by 110 percent (the wheel's tile grows by 70 percent), with the same pop.
+- Covers do not swing or bob. The gondola swing has no meaning in a row.
+- Each cover's reflection is tied to it: it turns and grows with the cover, fades out during the launch fly (gone halfway, like the glow) and fades in as a cover lands at the end of the splash.
+- The launch and the return use the same moves and frames as in Night Park. During the dip the cover shrinks about its middle, so its bottom edge lifts 2 pixels off the floor line for those 6 frames.
+- The splash in Big Picture: the floor line takes the place of the wheel's bulbs. It shows as 13 dashes that light up one by one from the left. At the hand off the dashes join into one line that thins to the normal floor line while the veil lifts, and the covers drop onto it.
+
 Return from a game:
 
 - How the menu knows a game just exited: right before it starts a game it leaves a small file on the SD card (`zachjake/playing.txt`), and when it starts up it looks for that file and deletes it. One limit: if the DSi is switched off in the middle of a game, the next power-on also skips the splash and fades in from white, once.
@@ -121,3 +151,10 @@ Boot splash:
 - **Looking for games starts at frame 12, not at frame 24.** Starting with the hold, the earliest skip came out at frame 37 (3 frames of looking plus the 10 frames to get ready). Now a skip lands on frame 30.
 - **The unlit dots are lighter than the prototype's** (#483a7c, not #2a2350). The prototype's color could not be seen on the striped purple background.
 - Measured on film in melonDS, counted from the first frame of the fade: logo at full width by frame 12, first bulb and dot at 28, last at 76, hand off at 84, the selected tile reaches its place at 94, is at the bottom of its bounce at 96 and back in place at 102. Both screens' text is fully faded in by 112. The fade from white looks finished at frame 14, because ease-out does most of its work early. With a skip, the hand off starts on frame 30. With looking for games slowed down to about 2 seconds as a test, the bulbs and dots went round twice, started a third round, and the hand off came 10 frames after the games were found.
+
+Switching looks and Big Picture:
+
+- Measured on film in melonDS, switching with LOOK: the fade to white takes 14 frames, the screens stay white for 15 frames (12 by the timeline plus about 3 for the frames skipped while the look loads), and the fade in takes 20. From the settings screen: 14 frames to white, 14 white, 20 in. On the first frame of the fade in, every icon, list row, tab and button is already there in the new colors.
+- Measured, one move in Big Picture: the selected cover is 6 pixels past its place 11 frames after the press and back in place at frame 18. Same as the wheel.
+- Measured, launch in Big Picture: both screens are white 42 frames after the press, the same as in Night Park.
+- Nothing had to be changed after testing.
