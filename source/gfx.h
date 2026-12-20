@@ -25,6 +25,13 @@ static inline u16 col(int r, int g, int b) {  // 0..255 per channel
 	return RGB15(r >> 3, g >> 3, b >> 3) | BIT(15);
 }
 
+// The top screen has two strips with text on them: a header bar across the top
+// and the title area at the bottom. scene.cpp darkens the 3D picture behind
+// them, and main.cpp writes the text.
+#define HEADER_HEIGHT 15                              // the header is rows 0 to 14
+#define TITLE_AREA_Y 146                              // the title area starts at this row...
+#define TITLE_AREA_HEIGHT (SCREEN_H - TITLE_AREA_Y)   // ...and runs to the bottom of the screen
+
 // On the TOP canvas, pixels with this value let the 3D scene show through.
 #define SEE_THROUGH 0
 // The dark color the 3D scene puts behind the text on the top screen.

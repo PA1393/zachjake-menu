@@ -1,10 +1,12 @@
 // Zach Jake Menu - a custom home menu for the Nintendo DSi.
 //
-// Top screen:    a 3D night park where the games ride a Ferris wheel (scene.cpp).
+// Top screen:    a 3D night park where the games ride a Ferris wheel (scene.cpp),
+//                with the clock, battery and the selected game's name over it.
 // Bottom screen: tabs for each system, the game list, and touch buttons.
 //
 // Controls: D-pad = turn the wheel, L/R = change tab, A = play, X = favorite,
 //           Y = sort by name/recent, START = settings, B = back.
+//           Hold SELECT to see how fast the menu is running.
 #include <nds.h>
 #include <stdio.h>
 #include <string.h>
@@ -154,6 +156,158 @@ static std::vector<std::string> wrap(const std::string& text, int maxW, FontSize
 	return out;
 }
 
+// ---------------------------------------------------------------- top screen text
+
+// The top screen's text is drawn on a see-through layer over the 3D scene.
+// It has two strips: the header at the top and the title area at the bottom.
+// Each strip is only redrawn when something in it changes.
+
+// Night Park colors for the text
+static const u16 TOP_ACCENT = col(255, 201, 74);    // #ffc94a
+static const u16 TOP_TEXT = col(255, 246, 224);     // #fff6e0
+static const u16 TOP_DIM = col(179, 166, 217);      // #b3a6d9
+static const u16 PILL_TEXT = col(6, 16, 28);        // #06101c
+
+// When the selection changes, the title slides up 8 pixels and fades in over
+// 12 frames (0.2 seconds).
+static const int TITLE_ANIM_FRAMES = 12;
+static const int TITLE_SLIDE_PIXELS = 8;
+
+static int titleAnim = 0;         // frames since the selection changed, up to TITLE_ANIM_FRAMES
+static int arrowNudge = 0;        // the little arrows wiggle sideways by this many pixels
+static bool headerDirty = true;   // true when the header strip needs to be redrawn
+static bool titleDirty = true;    // true when the title strip needs to be redrawn
+
+// Speed check, shown in the header while SELECT is held.
+static bool showSpeed = false;
+static int measuredFps = 0;       // frames drawn during the last second
+static int busyPercent = 0;       // how much of a frame's time the menu needed, on average
+static int peakBusyPercent = 0;   // the slowest single frame of the last second
+
+static void drawBattery(int x, int y) {
+	unsigned state = pmGetBatteryState();
+	int level = PM_BATT_LEVEL(state);   // 0 (empty) to 15 (full)
+	bool charging = state & PM_BATT_CHARGING;
+	// the outline and the little nub on the right
+	fillRect(TOP, x, y, 17, 8, TOP_TEXT);
+	fillRect(TOP, x + 17, y + 2, 2, 4, TOP_TEXT);
+	// the dark inside
+	fillRect(TOP, x + 1, y + 1, 15, 6, col(16, 16, 32));
+	// the charge bar: green, yellow while charging, red when nearly empty
+	u16 color = col(91, 240, 122);
+	if (charging) {
+		color = col(255, 210, 40);
+	}
+	if (level <= 3) {
+		color = col(255, 70, 60);
+	}
+	int width = (level * 13 + 7) / 15;
+	if (width > 0) {
+		fillRect(TOP, x + 2, y + 2, width, 4, color);
+	}
+}
+
+static void drawHeader(void) {
+	fillRect(TOP, 0, 0, SCREEN_W, HEADER_HEIGHT, SEE_THROUGH);
+
+	// left: the menu's name, or the speed check while SELECT is held
+	if (showSpeed) {
+		char speed[40];
+		snprintf(speed, sizeof(speed), "%d FPS  BUSY %d%%  PEAK %d%%", measuredFps, busyPercent, peakBusyPercent);
+		drawText(TOP, 5, 1, speed, SMALL, TOP_ACCENT);
+	} else {
+		drawText(TOP, 5, 1, "ZACH JAKE MENU", SMALL, TOP_ACCENT);
+	}
+
+	// right: clock and battery
+	time_t now = time(NULL);
+	struct tm* tm = localtime(&now);
+	int hour12 = tm->tm_hour % 12;
+	if (hour12 == 0) {
+		hour12 = 12;
+	}
+	char clock[16];
+	snprintf(clock, sizeof(clock), "%d:%02d %s", hour12, tm->tm_min, tm->tm_hour < 12 ? "AM" : "PM");
+	if (!showSpeed) {
+		drawText(TOP, 226 - textWidth(clock, SMALL), 1, clock, SMALL, TOP_TEXT);
+	}
+	drawBattery(232, 4);
+
+	gfxFlushRows(TOP, 0, HEADER_HEIGHT);
+}
+
+static void drawTitleArea(void) {
+	fillRect(TOP, 0, TITLE_AREA_Y, SCREEN_W, TITLE_AREA_HEIGHT, SEE_THROUGH);
+
+	Game* g = current();
+	if (!g) {
+		// an empty tab: say so, with a hint
+		const char* message = "NOTHING HERE YET";
+		const char* hint = "Games you play show up here.";
+		if (games.empty()) {
+			message = "NO GAMES FOUND";
+			hint = "Put games on the SD card, then rescan.";
+		} else if (tabs[tabIdx] == TAB_FAV) {
+			hint = "Press X on a game to add it here.";
+		}
+		drawTextCentered(TOP, 128, 158, message, SMALL, TOP_TEXT);
+		drawTextCentered(TOP, 128, 172, hint, SMALL, TOP_DIM);
+		gfxFlushRows(TOP, TITLE_AREA_Y, TITLE_AREA_HEIGHT);
+		return;
+	}
+	loadGameInfo(*g);   // a DS game's real name comes from inside its file
+
+	// Step 1: how far along the slide-in is. The title starts 8 pixels low and
+	// see-through, and is fully solid two thirds of the way through.
+	int slide = (TITLE_ANIM_FRAMES - titleAnim) * TITLE_SLIDE_PIXELS / TITLE_ANIM_FRAMES;
+	int solid = titleAnim * 256 * 3 / (TITLE_ANIM_FRAMES * 2);   // 0 = invisible, 256 = solid
+	if (solid > 256) {
+		solid = 256;
+	}
+
+	if (solid > 0) {
+		// Step 2: the game's name. Big letters if they fit, small ones if not.
+		FontSize titleFont = BIG;
+		int titleY = 153;
+		if (textWidth(g->title.c_str(), BIG) > 244) {
+			titleFont = SMALL;
+			titleY = 159;
+		}
+		int titleWidth = textWidth(g->title.c_str(), titleFont);
+		if (titleWidth > 244) {
+			titleWidth = 244;
+		}
+		u16 titleColor = mixColor(TEXT_BACKDROP, TOP_TEXT, solid);
+		drawText(TOP, 128 - titleWidth / 2, titleY + slide, g->title.c_str(), titleFont, titleColor, 244);
+
+		// Step 3: the system pill under it, with a star to its left for favorites.
+		const SystemInfo& system = systemInfo(g->system);
+		int pillWidth = textWidth(system.tab, SMALL) + 10;
+		int pillX = 128 - pillWidth / 2;
+		int pillY = 177 + slide;
+		fillRoundRect(TOP, pillX, pillY, pillWidth, 11, 5, mixColor(TEXT_BACKDROP, system.color, solid));
+		drawText(TOP, pillX + 5, pillY - 1, system.tab, SMALL, mixColor(TEXT_BACKDROP, PILL_TEXT, solid));
+		if (g->favorite) {
+			drawStar(TOP, pillX - 13, pillY + 1, mixColor(TEXT_BACKDROP, TOP_ACCENT, solid));
+		}
+	}
+
+	// Step 4: "3/14" at the right. This part does not slide.
+	char count[24];
+	snprintf(count, sizeof(count), "%d/%d", sel + 1, (int)visible.size());
+	drawText(TOP, 250 - textWidth(count, SMALL), 176, count, SMALL, TOP_DIM);
+
+	// Step 5: little arrows that wiggle when there are more games that way.
+	if (sel > 0) {
+		drawText(TOP, 8 - arrowNudge, 158, "<", SMALL, TOP_ACCENT);
+	}
+	if (sel < (int)visible.size() - 1) {
+		drawText(TOP, 248 - textWidth(">", SMALL) + arrowNudge, 158, ">", SMALL, TOP_ACCENT);
+	}
+
+	gfxFlushRows(TOP, TITLE_AREA_Y, TITLE_AREA_HEIGHT);
+}
+
 // ---------------------------------------------------------------- bottom screen
 
 struct Button { int x, w; const char* label; };
@@ -168,13 +322,25 @@ static int tabX(int i) {  // x position of tab i before scrolling
 }
 
 static void drawBottom(void) {
-	gradientV(BOTTOM, 0, 0, 256, 192, T->bgBottom, T->bgTop);
+	// The background (the gradient plus the tinted strip behind the tabs) takes
+	// about three frames' worth of time to work out, which made the wheel on the
+	// top screen stutter. So it is worked out once per theme and kept as a
+	// picture that is copied back each time.
+	static u16 savedBackground[SCREEN_W * SCREEN_H];
+	static const Theme* savedTheme = nullptr;
+	if (savedTheme != T) {
+		gradientV(BOTTOM, 0, 0, 256, 192, T->bgBottom, T->bgTop);
+		blendRect(BOTTOM, 0, 0, 256, 22, T->panel, 200);
+		memcpy(savedBackground, gfxBuffer(BOTTOM), sizeof(savedBackground));
+		savedTheme = T;
+	} else {
+		memcpy(gfxBuffer(BOTTOM), savedBackground, sizeof(savedBackground));
+	}
 
 	// tab bar (scrolls so the chosen tab is always visible)
 	int selX = tabX(tabIdx), selW = textWidth(tabName(tabs[tabIdx]), SMALL) + 12;
 	if (selX - tabScrollX < 4) tabScrollX = selX - 4;
 	if (selX + selW - tabScrollX > 252) tabScrollX = selX + selW - 252;
-	blendRect(BOTTOM, 0, 0, 256, 22, T->panel, 200);
 	for (int i = 0; i < (int)tabs.size(); i++) {
 		int x = tabX(i) - tabScrollX;
 		int w = textWidth(tabName(tabs[i]), SMALL) + 12;
@@ -284,6 +450,8 @@ static void rescan(void) {
 static void clearTopText(void) {
 	fillRect(TOP, 0, 0, SCREEN_W, SCREEN_H, SEE_THROUGH);
 	gfxFlushRows(TOP, 0, SCREEN_H);
+	headerDirty = true;
+	titleDirty = true;
 }
 
 static void restartConsole(void) {
@@ -513,12 +681,24 @@ int main(int argc, char** argv) {
 	irqSet(IRQ_VBLANK, onScreenRefresh);
 	u32 lastRefreshCount = refreshCount;
 
-	bool bottomDirty = true;  // true when the bottom screen needs to be redrawn
+	// For the speed check: a stopwatch that counts 33,513,982 ticks a second,
+	// which is 560,190 ticks for each screen refresh.
+	cpuStartTiming(0);
+	const u32 TICKS_PER_FRAME = 560190;
+	int framesThisSecond = 0;      // frames drawn since the last speed report
+	int refreshesThisSecond = 0;   // screen refreshes since the last speed report
+	u32 busyTicksThisSecond = 0;
+	u32 peakTicksThisSecond = 0;
+
+	bool changed = true;   // true when a button or tap may have changed what the menu shows
+	int lastMinute = -1;
 	while (pmMainLoop()) {
 		swiWaitForVBlank();
+		u32 workStartTicks = cpuGetTiming();
 		scanKeys();
 		int down = keysDown();
 		int rep = keysDownRepeat();
+		Game* selectedBefore = current();
 
 		// How many screen refreshes went by since the last time around (normally 1).
 		// After a popup or the settings screen it can be a lot, so cap it.
@@ -528,8 +708,9 @@ int main(int argc, char** argv) {
 			framesPassed = 4;
 		}
 
-		if (rep & (KEY_UP | KEY_LEFT)) { moveSel(-1); bottomDirty = true; }
-		if (rep & (KEY_DOWN | KEY_RIGHT)) { moveSel(1); bottomDirty = true; }
+		// ---- buttons and touch
+		if (rep & (KEY_UP | KEY_LEFT)) { moveSel(-1); changed = true; }
+		if (rep & (KEY_DOWN | KEY_RIGHT)) { moveSel(1); changed = true; }
 		if (down & (KEY_L | KEY_R)) {
 			int n = tabs.size();
 			tabIdx = (tabIdx + (down & KEY_R ? 1 : n - 1)) % n;
@@ -537,44 +718,110 @@ int main(int argc, char** argv) {
 			buildList();
 			// nudge the wheel so the new set of games slides in
 			sceneSetCarousel(sel, 3);
-			bottomDirty = true;
+			changed = true;
 		}
 		if ((down & KEY_A) && current()) {
 			std::string err;
 			launchGame(*current(), err);   // only comes back if it failed
 			popup("Couldn't start", err);
-			bottomDirty = true;
+			changed = true;
 		}
 		if ((down & KEY_X) && current()) {
 			toggleFavorite(*current());
 			if (tabs[tabIdx] == TAB_FAV) buildList();
-			bottomDirty = true;
+			changed = true;
 		}
 		if (down & KEY_Y) {
 			sortRecentFirst = !sortRecentFirst;
 			buildList();
 			popup("Sorting", sortRecentFirst ? "Recently played games first." : "A to Z.");
-			bottomDirty = true;
+			changed = true;
 		}
-		if (down & KEY_START) { settingsMenu(); buildList(); bottomDirty = true; }
-		if (down & KEY_TOUCH) { handleTouch(); if (tabs[tabIdx] == TAB_FAV) buildList(); bottomDirty = true; }
+		if (down & KEY_START) { settingsMenu(); buildList(); changed = true; }
+		if (down & KEY_TOUCH) { handleTouch(); if (tabs[tabIdx] == TAB_FAV) buildList(); changed = true; }
 
-		// top screen: move the animation forward, then draw the 3D scene fresh
+		// ---- top screen: move the animation forward, then draw the 3D scene fresh
 		for (int frame = 0; frame < framesPassed; frame++) {
 			sceneStep(sel);
 		}
 		sceneDraw(visible);
 
-		// bottom screen: only redrawn when something changed
-		if (bottomDirty) {
+		// ---- top screen text
+		// a new game got selected: start its title's slide-in over
+		if (current() != selectedBefore) {
+			titleAnim = 0;
+		}
+		if (titleAnim < TITLE_ANIM_FRAMES) {
+			titleAnim = titleAnim + framesPassed;
+			if (titleAnim > TITLE_ANIM_FRAMES) {
+				titleAnim = TITLE_ANIM_FRAMES;
+			}
+			titleDirty = true;
+		}
+		// The arrows wiggle 1 pixel each way, a little under once a second.
+		// 435 is how far the wave's angle moves per frame for the prototype's sin(time * 5).
+		int wiggle = sinLerp((s16)(refreshCount * 435));
+		int newNudge = (wiggle * 3 / 2 + 2048) >> 12;
+		if (newNudge != arrowNudge) {
+			arrowNudge = newNudge;
+			titleDirty = true;
+		}
+		// the clock: redraw the header when the minute changes
+		time_t now = time(NULL);
+		int minute = localtime(&now)->tm_min;
+		if (minute != lastMinute) {
+			lastMinute = minute;
+			headerDirty = true;
+		}
+		// the speed check shows while SELECT is held
+		bool selectHeld = keysHeld() & KEY_SELECT;
+		if (selectHeld != showSpeed) {
+			showSpeed = selectHeld;
+			headerDirty = true;
+		}
+		if (changed) {
+			titleDirty = true;
+		}
+		if (headerDirty) {
+			drawHeader();
+			headerDirty = false;
+		}
+		if (titleDirty) {
+			drawTitleArea();
+			titleDirty = false;
+		}
+
+		// ---- bottom screen: only redrawn when something changed
+		if (changed) {
 			drawBottom();
 			gfxFlushRows(BOTTOM, 0, SCREEN_H);
-			bottomDirty = false;
+			changed = false;
 		}
 
 		if (fadeLevel > 0) {
 			fadeLevel = fadeLevel - 1;
 			setFade(fadeLevel);
+		}
+
+		// ---- speed check: once a second, work out the numbers for the header
+		u32 workTicks = cpuGetTiming() - workStartTicks;
+		busyTicksThisSecond = busyTicksThisSecond + workTicks;
+		if (workTicks > peakTicksThisSecond) {
+			peakTicksThisSecond = workTicks;
+		}
+		framesThisSecond = framesThisSecond + 1;
+		refreshesThisSecond = refreshesThisSecond + framesPassed;
+		if (refreshesThisSecond >= 60) {
+			measuredFps = framesThisSecond * 60 / refreshesThisSecond;
+			busyPercent = (busyTicksThisSecond / framesThisSecond) * 100 / TICKS_PER_FRAME;
+			peakBusyPercent = peakTicksThisSecond / (TICKS_PER_FRAME / 100);
+			framesThisSecond = 0;
+			refreshesThisSecond = 0;
+			busyTicksThisSecond = 0;
+			peakTicksThisSecond = 0;
+			if (showSpeed) {
+				headerDirty = true;
+			}
 		}
 	}
 	saveSettings();

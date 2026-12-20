@@ -90,6 +90,13 @@ static const int GLOW_TEXTURE_SIZE = 64;
 // See-through shapes need their own ID numbers, or the 3D chip will not blend
 // one over another.
 static const int GLOW_POLYGON_ID = 1;
+static const int HEADER_POLYGON_ID = 2;
+static const int FADE_POLYGON_ID = 3;
+
+// The dark fade behind the title area uses a picture that is 8 pixels wide and
+// 64 tall (texture sizes must be powers of two). Only its first 46 rows are used.
+static const int FADE_TEXTURE_WIDTH = 8;
+static const int FADE_TEXTURE_HEIGHT = 64;
 
 // ---------------------------------------------------------------- state
 
@@ -119,6 +126,7 @@ struct Spark {
 static Spark sparks[SPARK_COUNT];
 static u32 nextFireworkFrame = 90;   // the first burst comes after 1.5 seconds
 
+static int fadeTexture;
 static int glowTexture;
 // Where the glow goes this frame. drawTiles fills these in.
 static int glowX;
@@ -244,6 +252,33 @@ static void makeGlowTexture(void) {
 	glColorTableEXT(0, 0, 8, 0, 0, colors);
 }
 
+// The dark fade behind the game title: nothing at its top row, growing to
+// 80 percent dark about a third of the way down, then 92 percent at the bottom.
+// Like the glow, every pixel has the same color and only the see-through
+// amount changes from row to row.
+static void makeFadeTexture(void) {
+	static u8 pixels[FADE_TEXTURE_WIDTH * FADE_TEXTURE_HEIGHT];
+	for (int row = 0; row < TITLE_AREA_HEIGHT; row++) {
+		// how far down the fade this row is, counted in half rows (0 to 92)
+		int position = row * 2 + 1;
+		int solid;
+		if (position < 32) {
+			solid = 25 * position / 32;               // 0 up to 25 of 31 (80 percent)
+		} else {
+			solid = 25 + 4 * (position - 32) / 60;    // 25 up to 29 of 31 (92 percent)
+		}
+		for (int x = 0; x < FADE_TEXTURE_WIDTH; x++) {
+			pixels[row * FADE_TEXTURE_WIDTH + x] = solid << 3;
+		}
+	}
+	static const u16 colors[8] = {TEXT_BACKDROP};
+
+	glGenTextures(1, &fadeTexture);
+	glBindTexture(0, fadeTexture);
+	glTexImage2D(0, 0, GL_RGB8_A5, TEXTURE_SIZE_8, TEXTURE_SIZE_64, 0, TEXGEN_OFF, pixels);
+	glColorTableEXT(0, 0, 8, 0, 0, colors);
+}
+
 void sceneInit(void) {
 	glInit();
 	glEnable(GL_TEXTURE_2D);
@@ -270,6 +305,7 @@ void sceneInit(void) {
 		iconSlots[i].lastUsed = 0;
 	}
 	makeGlowTexture();
+	makeFadeTexture();
 	glBindTexture(0, 0);
 }
 
@@ -611,6 +647,54 @@ static void drawGlow(void) {
 	glBindTexture(0, 0);
 }
 
+// ---------------------------------------------------------------- panels behind the text
+
+// A corner of a flat shape given in screen pixels (0..256 across, 0..192 down).
+// drawTextPanels sets the camera up so that 64 steps of the 3D chip's position
+// numbers are exactly one pixel.
+static void pixelVertex(int x, int y) {
+	glVertex3v16(x * 64, y * 64, 0);
+}
+
+// Two dark see-through panels in front of everything else, so the text that
+// main.cpp draws over the scene is easy to read: a bar across the top, and a
+// fade at the bottom behind the game title.
+static void drawTextPanels(void) {
+	// Step 1: swap the camera for a flat one that maps positions straight to
+	// screen pixels: 4 units wide and 3 units tall, top-left corner at 0,0.
+	glMatrixMode(GL_PROJECTION);
+	glLoadIdentity();
+	glOrthof32(0, inttof32(4), inttof32(3), 0, inttof32(-1), inttof32(1));
+	glMatrixMode(GL_MODELVIEW);
+	glLoadIdentity();
+
+	// Step 2: the header bar, 72 percent solid (22 of 31).
+	glPolyFmt(POLY_ALPHA(22) | POLY_CULL_NONE | POLY_ID(HEADER_POLYGON_ID));
+	glColor(TEXT_BACKDROP);
+	glBegin(GL_QUADS);
+	pixelVertex(0, 0);
+	pixelVertex(0, HEADER_HEIGHT);
+	pixelVertex(SCREEN_W, HEADER_HEIGHT);
+	pixelVertex(SCREEN_W, 0);
+	glEnd();
+
+	// Step 3: the fade. The texture decides how solid each row is.
+	glPolyFmt(POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(FADE_POLYGON_ID));
+	glBindTexture(0, fadeTexture);
+	glColor(RGB15(31, 31, 31));
+	glBegin(GL_QUADS);
+	glTexCoord2t16(inttot16(0), inttot16(0));
+	pixelVertex(0, TITLE_AREA_Y);
+	glTexCoord2t16(inttot16(0), inttot16(TITLE_AREA_HEIGHT));
+	pixelVertex(0, SCREEN_H);
+	glTexCoord2t16(inttot16(FADE_TEXTURE_WIDTH), inttot16(TITLE_AREA_HEIGHT));
+	pixelVertex(SCREEN_W, SCREEN_H);
+	glTexCoord2t16(inttot16(FADE_TEXTURE_WIDTH), inttot16(0));
+	pixelVertex(SCREEN_W, TITLE_AREA_Y);
+	glEnd();
+	glBindTexture(0, 0);
+}
+
 // ---------------------------------------------------------------- animation
 
 void sceneSetCarousel(int selectedIndex, int halfStepsAway) {
@@ -664,6 +748,7 @@ void sceneDraw(const std::vector<int>& visibleGames) {
 	// Step 3: see-through shapes. The 3D chip draws these after all the solid
 	// ones, in the order they are sent.
 	drawGlow();
+	drawTextPanels();
 
 	// Step 4: hand the finished frame to the 3D chip. It shows up at the next screen refresh.
 	glFlush(GL_TRANS_MANUALSORT);
