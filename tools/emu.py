@@ -12,8 +12,16 @@
 #                                        which is what makes key presses reach melonDS)
 #   python3 tools/emu.py key Down        tap a key (X key name: Down, Return, x, z, ...)
 #   python3 tools/emu.py shot out.png    save a 256x384 picture of the two DS screens
+#   python3 tools/emu.py film dir 1.5    record 1.5 seconds at 60 frames a second into the
+#                                        folder 'dir': one 256x384 picture per frame
+#                                        (frame_001.png, ...) and top.png / bottom.png, which
+#                                        show every frame of that screen side by side.
+#                                        To film a button press, start the press in the
+#                                        background first:
+#                                          (sleep 0.3; python3 tools/emu.py key Down) &
+#                                          python3 tools/emu.py film out 1.5
 #   python3 tools/emu.py win             print the melonDS window position and size
-import ctypes, subprocess, sys, time
+import ctypes, os, subprocess, sys, time
 
 x11 = ctypes.CDLL("libX11.so.6")
 xtst = ctypes.CDLL("libXtst.so.6")
@@ -76,6 +84,23 @@ elif command == "shot":
     subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "x11grab", "-draw_mouse", "0",
                     "-video_size", "%dx%d" % (width, height),
                     "-i", ":99+%d,%d" % (x, y), "-frames:v", "1", sys.argv[2]], check=True)
+elif command == "film":
+    x, y, width, height = screens_box()
+    folder = sys.argv[2]
+    seconds = sys.argv[3]
+    os.makedirs(folder, exist_ok=True)
+    # Step 1: one picture per frame.
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "x11grab", "-draw_mouse", "0",
+                    "-framerate", "60", "-video_size", "%dx%d" % (width, height),
+                    "-i", ":99+%d,%d" % (x, y), "-t", seconds, folder + "/frame_%03d.png"], check=True)
+    # Step 2: for each screen, all frames side by side, 6 to a row, read left to right.
+    frame_count = len([name for name in os.listdir(folder) if name.startswith("frame_")])
+    rows = (frame_count + 5) // 6
+    for name, top_edge in (("top", 0), ("bottom", 192)):
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", folder + "/frame_%03d.png",
+                        "-vf", "crop=256:192:0:%d,tile=6x%d:padding=2" % (top_edge, rows),
+                        "-frames:v", "1", folder + "/" + name + ".png"], check=True)
+    print("%d frames in %s" % (frame_count, folder))
 elif command == "key":
     keycode = x11.XKeysymToKeycode(display, x11.XStringToKeysym(sys.argv[2].encode()))
     hold = float(sys.argv[3]) if len(sys.argv) > 3 else 0.08

@@ -9,3 +9,6 @@ bootstub/bootstub.elf
 
 # Fake SD card for the emulator (made by tools/make_test_sd.sh)
 test-sd/
+
+# Scratch copies of the repo made by Claude Code helpers
+.claude/worktrees/

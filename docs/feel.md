@@ -42,10 +42,22 @@ This is the most important one. Spend the most time here.
 
 The rules above do not say these, so they were picked while building. Change them freely.
 
-(filled in as each part is built)
+Selection move:
+
+- The wheel goes 2.5 degrees past its slot. The settle back uses ease-in-out cubic.
+- The highlight on the bottom screen takes 7 frames. The list scrolls with the same 7 frames and the same curve, so the bar does not wobble while the list moves under it.
+- The dark panel behind a row stays there when the row gets selected. The bar covers it when it arrives.
+- After a tab change the wheel starts 1.5 slots to the side and turns in over 18 frames. When the menu opens it starts 3 slots to the side and turns in over 36 frames. (The splash round may change the second one.)
+- The gondolas swing about the top of their hanger bar, not about their middle.
+- The glow sits behind the selected game's tile and grows in with it.
 
 ## Changes after testing
 
 Numbers above that were changed after looking at the result in the emulator, and why.
 
-(none yet)
+Selection move:
+
+- **Held repeats spin at a steady speed (linear), not ease-out.** With ease-out, every 6-frame turn slowed to a stop before the next one began, so the wheel stood still for about 3 of every 6 frames and looked like it was stuttering. Now it turns one slot every 6 frames without a pause. When the D-pad comes up, the wheel finishes its slot, runs 2.5 degrees past it in 3 frames, and settles over 8 frames. A single press is unchanged: 12 frames, ease-out cubic.
+- **A finished turn waits while the D-pad is still down.** The first repeat comes 18 frames after the press, but the first turn is over after 12. Without the wait, the wheel started to settle back and was then yanked forward again.
+- **The swing is a small pendulum, not a fixed "start angle, then 3 swings".** Each frame the gondolas get pushed by how much the wheel sped up or slowed down, pulled back toward hanging straight, and braked a little. So they trail behind when the wheel starts, swing on forward when it stops, and nothing jumps when a new press comes mid-swing. The numbers still match the rule: one swing there and back takes 18 frames, it dies down about 24 to 30 frames after the wheel stops, and it never goes past 8 degrees. A single press gives about 4.5 degrees.
+- **The text swap on the bottom screen takes 2 frames, not 1.** Painting one row's text costs about 30 percent of a frame, so two rows in the same frame could drop a frame. The newly selected row is painted first, the old row one frame later.

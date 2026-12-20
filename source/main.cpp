@@ -552,6 +552,13 @@ static void openSettings(void) {
 	showMenuAgain();
 }
 
+// After a tab change, the wheel starts 1.5 games to the side and turns onto the
+// selected game over 18 frames (0.3 seconds), so the new set of games slides in.
+static const int TAB_SPIN_FRAMES = 18;
+// When the menu opens, the wheel starts 3 games to the side and turns into
+// place over 36 frames (0.6 seconds).
+static const int START_SPIN_FRAMES = 36;
+
 // Switches to tab number 'newTab' (counted from the left, starting at 0).
 static void changeTab(int newTab) {
 	if (newTab == tabIdx) {
@@ -561,7 +568,7 @@ static void changeTab(int newTab) {
 	settings.lastTab = tabIdx;
 	buildList();
 	// nudge the wheel so the new set of games slides in
-	sceneSetCarousel(sel, 3);
+	sceneSpinIn(sel, 3, TAB_SPIN_FRAMES);
 }
 
 // Works out what a tap on the touch screen hit, and does what it asks for.
@@ -605,7 +612,8 @@ int main(int argc, char** argv) {
 	gfxInit();
 	sceneInit();
 	bottomInit();
-	keysSetRepeat(20, 5);
+	// A held button repeats after 18 frames, then every 6 frames.
+	keysSetRepeat(18, 6);
 
 	if (!libraryInit()) {
 		splash();
@@ -636,7 +644,7 @@ int main(int argc, char** argv) {
 	showMenuAgain();
 	int fadeLevel = 16;
 	// start the wheel 3 games to the side, so it spins into place
-	sceneSetCarousel(sel, -6);
+	sceneSpinIn(sel, -6, START_SPIN_FRAMES);
 	irqSet(IRQ_VBLANK, onScreenRefresh);
 	u32 lastRefreshCount = refreshCount;
 
@@ -671,6 +679,13 @@ int main(int argc, char** argv) {
 		}
 
 		// ---- buttons and touch
+		// A D-pad move is a "held repeat" when it comes from holding the D-pad
+		// down, not from a fresh press. The wheel turns quicker for those.
+		int dpadKeys = KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT;
+		bool dpadRepeated = (rep & dpadKeys) != 0;
+		bool dpadPressed = (down & dpadKeys) != 0;
+		bool heldRepeat = dpadRepeated && !dpadPressed;
+		bool dpadHeld = (keysHeld() & dpadKeys) != 0;
 		if (rep & (KEY_UP | KEY_LEFT)) {
 			moveSel(-1);
 		}
@@ -704,7 +719,7 @@ int main(int argc, char** argv) {
 
 		// ---- both screens: move the animation forward
 		for (int frame = 0; frame < framesPassed; frame++) {
-			sceneStep(sel, visible.size());
+			sceneStep(visible, sel, heldRepeat, dpadHeld);
 			bottomStep(tabIdx, sel, visible.size());
 		}
 

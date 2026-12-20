@@ -5,20 +5,27 @@
 // Sets up the 3D hardware. Call once, after gfxInit.
 void sceneInit(void);
 
-// Forgets which game icons are loaded as 3D textures.
+// Forgets which game icons are loaded as 3D textures, and which tiles are
+// growing or shrinking (both are kept by game number).
 // Call this whenever the game list itself is rebuilt (after a rescan).
 void sceneForgetIcons(void);
 
-// Moves the animation forward by one 60th of a second: the wheel glides toward
-// the selected game, the fireworks fly. 'selectedIndex' says which entry of the
-// current tab's list is selected, and 'gameCount' is how many games that list
-// has. With enough games the list goes round the wheel, and when the selection
-// jumps from the last game to the first (or back) the wheel takes the short way.
-void sceneStep(int selectedIndex, int gameCount);
+// Moves the animation forward by one 60th of a second: the wheel turns toward
+// the selected game, the selected tile grows, the gondolas swing, the fireworks fly.
+// 'visibleGames' holds the game numbers shown in the current tab, and
+// 'selectedIndex' says which entry of it is selected. With enough games the list
+// goes round the wheel, and when the selection jumps from the last game to the
+// first (or back) the wheel takes the short way.
+// 'heldRepeat' is true when this move came from holding the D-pad down. Those
+// turns are quicker, so the wheel keeps up with the repeats.
+// 'dpadHeld' is true while a D-pad direction is down. Another move may be about
+// to come then, so the wheel waits before it swings back onto its slot.
+void sceneStep(const std::vector<int>& visibleGames, int selectedIndex, bool heldRepeat, bool dpadHeld);
 
 // Puts the wheel 'halfStepsAway' half-steps to the side of the selected game
-// right away (no gliding). The wheel then glides into place from there.
-void sceneSetCarousel(int selectedIndex, int halfStepsAway);
+// right away, then turns it onto the selected game over 'frames' frames, with
+// the same overshoot and swing as a normal move.
+void sceneSpinIn(int selectedIndex, int halfStepsAway, int frames);
 
 // Draws one frame of the scene.
 // 'visibleGames' holds the game numbers shown in the current tab.

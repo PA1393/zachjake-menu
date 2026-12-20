@@ -12,9 +12,13 @@
 //   DEGREES(30) writes "30 degrees".
 // - To multiply two such numbers, use mulf32(a, b).
 // - Time is counted in frames. There are 60 frames in a second.
+//
+// The wheel's turn and the tiles growing and shrinking are tweens from ease.h.
+// Their timings come from docs/feel.md.
 #include "scene.h"
 #include <nds.h>
 #include <stdlib.h>
+#include "ease.h"
 #include "gfx.h"
 #include "library.h"
 
@@ -68,15 +72,53 @@ static const int RIM_SEGMENTS = 24;                     // each rim is drawn as 
 // Game tiles (the gondolas)
 static const int TILE_SIZE = UNITS(1.3);       // the colored frame
 static const int TILE_ICON_SIZE = UNITS(1.14); // the game icon on top of the frame
+static const int HANGER_LENGTH = UNITS(0.5);   // the bar a gondola hangs from, above the frame
 // Only tiles less than 4 steps from the selected spot can be on screen.
 static const int TILES_EACH_SIDE = 4;
 // With at least this many games in a tab, the list wraps around the wheel
 // (the last games show to the left of the first one), like in the prototype.
 static const int WRAP_MIN_GAMES = 8;
 
-// Each frame the wheel closes 14 percent of the distance left to the selected
-// game (0.139 = 1 - exp(-9 / 60), the prototype's glide at 60 frames a second).
-static const int GLIDE_PER_FRAME = UNITS(0.139);
+// The wheel's turn. One press turns the wheel with an ease-out (fast start,
+// slow stop), aimed a little past the game's slot. Then it settles back onto
+// the slot. While the D-pad is held the wheel spins at a steady speed instead,
+// one slot for every repeat, and makes the same little stop-and-settle at the end.
+static const int TURN_FRAMES = 12;       // one press: 0.2 seconds
+static const int HELD_TURN_FRAMES = 6;   // while the D-pad is held, it repeats every 6 frames
+static const int HELD_STOP_FRAMES = 3;   // after a held run, the wheel runs past the slot this quickly
+static const int SETTLE_FRAMES = 8;      // the swing back from past the slot
+// How far past the slot a turn aims: 2.5 degrees of wheel turn. One slot is
+// 30 degrees, so that is 2.5 / 30 of a slot in list positions.
+static const int WHEEL_OVERSHOOT = UNITS(2.5 / 30);
+
+// The selected tile. It grows to 1.7 times a normal tile (the spec's size)
+// and comes 1 unit toward the camera.
+static const int SELECTED_GROWTH = UNITS(0.7);    // added to the normal size of 1
+static const int SELECTED_FORWARD = UNITS(1);     // how far it comes toward the camera
+static const int GROW_FRAMES = 10;     // the new selected tile grows, and overshoots a little
+static const int SHRINK_FRAMES = 6;    // the old one shrinks back
+// How many tiles can be growing, shrinking or selected at once. With 4, it
+// takes 4 moves within 6 frames to run out, which fingers cannot do.
+static const int TILE_POP_COUNT = 4;
+
+// The gondolas' swing. They hang from the wheel like pendulums: when the wheel
+// speeds up they trail behind, when it stops they swing on forward, and then
+// they swing back and forth a few times until they hang still again.
+// Each frame three things change how fast they swing:
+// - a pull back toward hanging straight. 0.122 of the tilt per frame makes
+//   one swing there and back take 18 frames.
+static const int SWING_PULL = UNITS(0.122);
+// - a brake that takes away 22 percent of the swinging speed, so the swing
+//   dies down after about 3 swings (24 to 30 frames).
+static const int SWING_BRAKE = UNITS(0.22);
+// - a push from the wheel: 0.45 degrees per frame of swing for every degree
+//   per frame the wheel speeds up or slows down. A faster turn swings them more
+//   (one press gives about 4.5 degrees after the wheel stops).
+static const int SWING_PUSH = UNITS(0.45);
+// They never tilt more than 8 degrees.
+static const int SWING_MOST = DEGREES(8);
+// Once the wheel rests and the swing is smaller than this, it stops for good.
+static const int SWING_STILL = DEGREES(0.2);
 
 // Stars and fireworks
 static const int STAR_COUNT = 36;
@@ -100,11 +142,41 @@ static const int FADE_TEXTURE_HEIGHT = 64;
 
 // ---------------------------------------------------------------- state
 
-// The list position that sits at the bottom of the wheel, 4096 per game.
-// It glides toward the selected game instead of jumping.
-static int carouselPos = 0;
-// How fast carouselPos is moving, in games per second (4096 = 1 game per second).
-static int carouselSpeed = 0;
+// The wheel. Its value is the list position that sits at the bottom of the
+// wheel, 4096 per game (2.5 games = halfway between the third and fourth game).
+static Tween wheelTween;
+// The list position the wheel will come to rest on: the selected game's.
+static int wheelTarget = 0;
+// What the wheel is doing right now.
+enum WheelPhase {
+	WHEEL_RESTING,    // standing still on wheelTarget
+	WHEEL_TURNING,    // slowing down toward a spot a little past wheelTarget
+	WHEEL_SPINNING,   // D-pad held: turning toward wheelTarget at a steady speed
+	WHEEL_SETTLING    // coming back from that little bit past, onto wheelTarget
+};
+static WheelPhase wheelPhase = WHEEL_RESTING;
+// Which way the last turn went: +1 = up the list, -1 = down the list.
+static int wheelDirection = 1;
+// How far the wheel turned during the last frame (an angle).
+static int wheelTurnLastFrame = 0;
+
+// How far every gondola is tilted right now (an angle, positive = counterclockwise),
+// and how fast that tilt is changing (angle per frame).
+static int gondolaSwing = 0;
+static int gondolaSwingSpeed = 0;
+
+// The selected tile grows and the one before it shrinks. Each tile has a
+// "selected amount": 0 = a normal tile, 4096 = fully selected (a little more
+// for a moment while it grows, because the grow shoots past the end).
+// Only tiles that are growing, shrinking or selected need an entry here.
+struct TilePop {
+	int gameNumber;   // which game (an entry of games[]), or -1 when the entry is free
+	Tween amount;     // the selected amount
+};
+static TilePop tilePops[TILE_POP_COUNT];
+// The game number of the selected game, or -1 when the tab is empty.
+static int selectedGame = -1;
+
 // Frames since the menu started. Every animation is worked out from this.
 static u32 clockFrames = 0;
 
@@ -304,6 +376,10 @@ void sceneInit(void) {
 		iconSlots[i].gameNumber = -1;
 		iconSlots[i].lastUsed = 0;
 	}
+	// No tile is growing or shrinking yet.
+	for (int i = 0; i < TILE_POP_COUNT; i++) {
+		tilePops[i].gameNumber = -1;
+	}
 	makeGlowTexture();
 	makeFadeTexture();
 	glBindTexture(0, 0);
@@ -313,6 +389,11 @@ void sceneForgetIcons(void) {
 	for (int i = 0; i < ICON_SLOT_COUNT; i++) {
 		iconSlots[i].gameNumber = -1;
 	}
+	// The grow and shrink entries are kept by game number too, so they go as well.
+	for (int i = 0; i < TILE_POP_COUNT; i++) {
+		tilePops[i].gameNumber = -1;
+	}
+	selectedGame = -1;
 }
 
 // ---------------------------------------------------------------- icon textures
@@ -503,16 +584,24 @@ static void drawWheel(int turnAngle) {
 // ---------------------------------------------------------------- game tiles
 
 // One gondola: a hanger bar, a colored frame, and the game icon.
-// 'size' is 4096 for normal size. 'swingAngle' tilts the whole gondola.
+// 'size' is 4096 for normal size. 'swingAngle' tilts the whole gondola like a
+// pendulum, turning it about the top end of its hanger bar.
 // 'brightness' is 0 (black) to 31 (full).
 static void drawTile(int x, int y, int z, int size, int swingAngle, int iconTexture, u16 frameColor, int brightness) {
 	glPushMatrix();
+	// Step 1: move to the middle of the tile.
 	moveOrigin(x, y, z);
+	// Step 2: tilt it about the top of its hanger bar: move up to that point,
+	// turn, and move back down. With no tilt the two moves cancel out.
+	int pivotY = mulf32(TILE_SIZE / 2 + HANGER_LENGTH, size);
+	moveOrigin(0, pivotY, 0);
 	glRotateZi(swingAngle);
+	moveOrigin(0, -pivotY, 0);
+	// Step 3: grow or shrink it.
 	glScalef32(size, size, UNITS(1));
 
 	// the bar the gondola hangs from, just behind the frame
-	drawQuad(0, TILE_SIZE / 2 + UNITS(0.25), UNITS(-0.1), UNITS(0.08), UNITS(0.5), HANGER_COLOR);
+	drawQuad(0, TILE_SIZE / 2 + HANGER_LENGTH / 2, UNITS(-0.1), UNITS(0.08), HANGER_LENGTH, HANGER_COLOR);
 	// the frame, just behind the icon
 	drawQuad(0, 0, UNITS(-0.05), TILE_SIZE, TILE_SIZE, frameColor);
 
@@ -540,6 +629,17 @@ static void drawTile(int x, int y, int z, int size, int swingAngle, int iconText
 	glPopMatrix(1);
 }
 
+// Returns this game's grow-and-shrink entry, or nullptr if it has none.
+// Asking for game -1 finds a free entry.
+static TilePop* findPop(int gameNumber) {
+	for (int i = 0; i < TILE_POP_COUNT; i++) {
+		if (tilePops[i].gameNumber == gameNumber) {
+			return &tilePops[i];
+		}
+	}
+	return nullptr;
+}
+
 // Places every tile that can be on screen around the wheel, and works out
 // where the glow goes.
 static void drawTiles(const std::vector<int>& visibleGames) {
@@ -548,17 +648,10 @@ static void drawTiles(const std::vector<int>& visibleGames) {
 	if (gameCount == 0) {
 		return;
 	}
-	// Gondolas tilt when the wheel turns fast: 0.08 radians for each game per
-	// second of speed, but never more than half a radian (about 29 degrees).
-	int speedSwing = mulf32(carouselSpeed, RADIANS(0.08));
-	if (speedSwing > RADIANS(0.5)) {
-		speedSwing = RADIANS(0.5);
-	}
-	if (speedSwing < -RADIANS(0.5)) {
-		speedSwing = -RADIANS(0.5);
-	}
-	// the whole-number list position nearest to carouselPos
-	int nearest = (carouselPos + UNITS(0.5)) >> 12;
+	// the list position at the bottom of the wheel right now, and the
+	// whole-number list position nearest to it
+	int wheelPos = tweenValue(wheelTween);
+	int nearest = (wheelPos + UNITS(0.5)) >> 12;
 
 	for (int step = -TILES_EACH_SIDE; step <= TILES_EACH_SIDE; step++) {
 		// Step 1: which game sits at this spot?
@@ -573,53 +666,68 @@ static void drawTiles(const std::vector<int>& visibleGames) {
 			continue;
 		}
 
-		// Step 2: how far is it from the selected spot? 0 = right at it.
-		int offset = ((nearest + step) << 12) - carouselPos;
-		int distance = abs(offset);
-		if (distance >= UNITS(TILES_EACH_SIDE)) {
+		// Step 2: how far is it from the bottom of the wheel? 0 = right at it.
+		int offset = ((nearest + step) << 12) - wheelPos;
+		if (abs(offset) >= UNITS(TILES_EACH_SIDE)) {
 			continue;
-		}
-		// closeness: 1 at the selected spot, 0 one step away or more
-		int closeness = UNITS(1) - distance;
-		if (closeness < 0) {
-			closeness = 0;
 		}
 
 		// Step 3: its place on the wheel. Angle 0 is the bottom, where the selected gondola sits.
 		int angle = mulf32(offset, WHEEL_STEP);
 		int x = mulf32(WHEEL_RADIUS, sinLerp(angle));
 		int y = WHEEL_CENTER_Y - mulf32(WHEEL_RADIUS, cosLerp(angle));
-		// the selected one comes 1 unit toward the camera, grows by 70 percent,
-		// and bobs gently up and down
-		int z = closeness;
-		int size = UNITS(1) + mulf32(closeness, UNITS(0.7));
-		int bob = mulf32(wave(ANGLE_PER_FRAME(2.4), 0), UNITS(0.06));
-		y = y + mulf32(closeness, bob);
-		// the others sway a little all the time, each one out of step with its neighbors
-		int sway = mulf32(wave(ANGLE_PER_FRAME(1.7), index * RADIANS(1)), RADIANS(0.04));
-		int swingAngle = speedSwing + mulf32(sway, UNITS(1) - closeness);
 
-		// Step 4: far tiles are darker, and the selected frame uses the accent color.
-		int brightness = 16 + ((closeness * 15) >> 12);
+		// Step 4: how selected is it? 'amount' is 0 for a normal tile and 4096
+		// for the selected one, and goes a little over 4096 while it grows.
+		// 'shown' is the same but kept between 0 and 4096, for the things
+		// that should not shoot past.
+		int gameNumber = visibleGames[index];
+		int amount = 0;
+		TilePop* pop = findPop(gameNumber);
+		if (pop != nullptr) {
+			amount = tweenValue(pop->amount);
+		}
+		int shown = amount;
+		if (shown < 0) {
+			shown = 0;
+		}
+		if (shown > UNITS(1)) {
+			shown = UNITS(1);
+		}
+
+		// Step 5: the selected one comes toward the camera, grows by 70 percent,
+		// and bobs gently up and down
+		int z = mulf32(amount, SELECTED_FORWARD);
+		int size = UNITS(1) + mulf32(amount, SELECTED_GROWTH);
+		int bob = mulf32(wave(ANGLE_PER_FRAME(2.4), 0), UNITS(0.06));
+		y = y + mulf32(shown, bob);
+		// All gondolas swing together when the wheel moves. The others also
+		// sway a little all the time, each one out of step with its neighbors.
+		int sway = mulf32(wave(ANGLE_PER_FRAME(1.7), index * RADIANS(1)), RADIANS(0.04));
+		int swingAngle = gondolaSwing + mulf32(sway, UNITS(1) - shown);
+
+		// Step 6: far tiles are darker, and the selected frame uses the accent color.
+		int brightness = 16 + ((shown * 15) >> 12);
 		u16 frameColor = DIM_FRAME_COLOR;
-		if (closeness > UNITS(0.5)) {
+		if (shown > UNITS(0.5)) {
 			frameColor = ACCENT_COLOR;
 		}
 
-		drawTile(x, y, z, size, swingAngle, iconTextureFor(visibleGames[index]), frameColor, brightness);
+		drawTile(x, y, z, size, swingAngle, iconTextureFor(gameNumber), frameColor, brightness);
 
-		// Step 5: the glow sits just behind the tile nearest to the selected spot.
-		if (step == 0) {
+		// Step 7: the glow sits just behind the selected game's tile, and gets
+		// stronger as the tile grows.
+		if (gameNumber == selectedGame) {
 			glowX = x;
 			glowY = y;
 			glowZ = z - UNITS(0.2);
-			glowStrength = closeness;
+			glowStrength = shown;
 		}
 	}
 }
 
-// The soft glow behind the selected tile. Its size pulses, and it fades out
-// while the wheel is between two games.
+// The soft glow behind the selected tile. Its size pulses, and it grows in
+// as the tile grows.
 static void drawGlow(void) {
 	// how solid the glow is, 0 to 31. Full strength is 75 percent (23 of 31).
 	int solid = (glowStrength * 23) >> 12;
@@ -697,41 +805,181 @@ static void drawTextPanels(void) {
 
 // ---------------------------------------------------------------- animation
 
-void sceneSetCarousel(int selectedIndex, int halfStepsAway) {
-	carouselPos = (selectedIndex << 12) + halfStepsAway * UNITS(0.5);
+// Starts turning the wheel from list position 'from' to 'target' over 'frames'
+// frames. 'held' is true for a move that comes from holding the D-pad down.
+static void startTurn(int from, int target, int frames, bool held) {
+	wheelTarget = target;
+
+	// Step 1: already there? Then just stand still on it.
+	if (target == from) {
+		tweenSet(wheelTween, target);
+		wheelPhase = WHEEL_RESTING;
+		return;
+	}
+
+	// Step 2: which way it turns: +1 = up the list, -1 = down the list.
+	wheelDirection = 1;
+	if (target < from) {
+		wheelDirection = -1;
+	}
+
+	// Step 3: turn. A held move goes straight to the slot at a steady speed,
+	// because the next move follows right behind it. A single press slows
+	// down as it goes, and aims a little past the slot. sceneStep brings it
+	// back from there if no other press comes first.
+	if (held) {
+		tweenStart(wheelTween, from, target, frames, LINEAR);
+		wheelPhase = WHEEL_SPINNING;
+	} else {
+		tweenStart(wheelTween, from, target + wheelDirection * WHEEL_OVERSHOOT, frames, EASE_OUT_CUBIC);
+		wheelPhase = WHEEL_TURNING;
+	}
 }
 
-void sceneStep(int selectedIndex, int gameCount) {
-	clockFrames = clockFrames + 1;
+// Makes this game's tile grow to the selected size.
+static void growTile(int gameNumber) {
+	// Step 1: if the tile is still shrinking from before, it turns round from
+	// where it is. Otherwise it takes a free entry.
+	TilePop* pop = findPop(gameNumber);
+	if (pop == nullptr) {
+		pop = findPop(-1);
+	}
+	// Step 2: no free entry: take the one whose tile is smallest. That tile
+	// snaps back to normal size.
+	if (pop == nullptr) {
+		pop = &tilePops[0];
+		for (int i = 1; i < TILE_POP_COUNT; i++) {
+			if (tweenValue(tilePops[i].amount) < tweenValue(pop->amount)) {
+				pop = &tilePops[i];
+			}
+		}
+	}
+	// Step 3: a new entry starts from a normal tile.
+	if (pop->gameNumber != gameNumber) {
+		pop->gameNumber = gameNumber;
+		tweenSet(pop->amount, 0);
+	}
+	// Step 4: grow, shooting a little past the selected size and coming back.
+	tweenAim(pop->amount, UNITS(1), GROW_FRAMES, EASE_OUT_BACK);
+}
 
-	// The wheel glides toward the selected game.
+void sceneSpinIn(int selectedIndex, int halfStepsAway, int frames) {
 	int target = selectedIndex << 12;
+	startTurn(target + halfStepsAway * UNITS(0.5), target, frames, false);
+}
 
-	// When the list wraps around the wheel, the selection can jump from one end
-	// of the list to the other. Then the wheel should take the short way round
-	// instead of spinning back past every game. Moving carouselPos by a whole
-	// list length shows exactly the same picture (tiles are placed by their
-	// number in the list, counted round and round, and the wheel looks the same
-	// every 30 degrees), so move it until the selected game is at most half the
-	// list away.
-	if (gameCount >= WRAP_MIN_GAMES) {
-		int listLength = gameCount << 12;
-		while (target - carouselPos > listLength / 2) {
-			carouselPos = carouselPos + listLength;
+void sceneStep(const std::vector<int>& visibleGames, int selectedIndex, bool heldRepeat, bool dpadHeld) {
+	clockFrames = clockFrames + 1;
+	int gameCount = visibleGames.size();
+
+	// Step 1: the wheel. A press turns it to a spot 2.5 degrees past the
+	// selected slot, and a turn that nobody interrupts then swings back onto
+	// the slot (settles). While the D-pad is held, a new move comes every 6
+	// frames and a held turn takes 6 frames, so the wheel spins without a
+	// pause. As long as the D-pad is still down, a finished turn waits where
+	// it is instead of settling, because the next move may be a few frames
+	// away (the first repeat comes 18 frames after the press, and the first
+	// turn is over after 12). Only when the D-pad comes up does the wheel make
+	// its little run past the slot and settle. That is how only the last
+	// step of a held run swings back.
+	int target = 0;
+	if (gameCount > 0) {
+		target = selectedIndex << 12;
+	}
+	if (target != wheelTarget) {
+		// A new game was picked: turn toward it from where the wheel is now.
+		int current = tweenValue(wheelTween);
+		// When the list wraps around the wheel, the selection can jump from one end
+		// of the list to the other. Then the wheel should take the short way round
+		// instead of spinning back past every game. Moving the wheel's position by
+		// a whole list length shows exactly the same picture (tiles are placed by
+		// their number in the list, counted round and round, and the wheel looks
+		// the same every 30 degrees), so move it until the selected game is at
+		// most half the list away.
+		if (gameCount >= WRAP_MIN_GAMES) {
+			int listLength = gameCount << 12;
+			while (target - current > listLength / 2) {
+				current = current + listLength;
+			}
+			while (current - target > listLength / 2) {
+				current = current - listLength;
+			}
 		}
-		while (carouselPos - target > listLength / 2) {
-			carouselPos = carouselPos - listLength;
+		int frames = TURN_FRAMES;
+		if (heldRepeat) {
+			frames = HELD_TURN_FRAMES;
+		}
+		startTurn(current, target, frames, heldRepeat);
+	} else if (wheelPhase == WHEEL_SPINNING && tweenDone(wheelTween) && !dpadHeld) {
+		// The held run is over: stop quickly, a little past the slot.
+		tweenStart(wheelTween, wheelTarget, wheelTarget + wheelDirection * WHEEL_OVERSHOOT, HELD_STOP_FRAMES, EASE_OUT_CUBIC);
+		wheelPhase = WHEEL_TURNING;
+	} else if (wheelPhase == WHEEL_TURNING && tweenDone(wheelTween) && !dpadHeld) {
+		// The turn is over and the D-pad is up: settle back onto the slot.
+		tweenAim(wheelTween, wheelTarget, SETTLE_FRAMES, EASE_IN_OUT_CUBIC);
+		wheelPhase = WHEEL_SETTLING;
+	} else if (wheelPhase == WHEEL_SETTLING && tweenDone(wheelTween)) {
+		wheelPhase = WHEEL_RESTING;
+	}
+	int wheelBefore = tweenValue(wheelTween);
+	tweenStep(wheelTween);
+	int wheelTurnThisFrame = mulf32(tweenValue(wheelTween) - wheelBefore, WHEEL_STEP);
+
+	// Step 2: the gondolas swing like pendulums hanging from the wheel.
+	// The wheel pushes them whenever it speeds up or slows down: they trail
+	// behind when it starts, and swing on forward when it stops.
+	int wheelSpeedChange = wheelTurnThisFrame - wheelTurnLastFrame;
+	wheelTurnLastFrame = wheelTurnThisFrame;
+	gondolaSwingSpeed = gondolaSwingSpeed + mulf32(wheelSpeedChange, SWING_PUSH);
+	// the pull back toward hanging straight, and the brake
+	gondolaSwingSpeed = gondolaSwingSpeed - mulf32(gondolaSwing, SWING_PULL);
+	gondolaSwingSpeed = gondolaSwingSpeed - mulf32(gondolaSwingSpeed, SWING_BRAKE);
+	gondolaSwing = gondolaSwing + gondolaSwingSpeed;
+	// never past 8 degrees: there the swing stops and turns round
+	if (gondolaSwing > SWING_MOST) {
+		gondolaSwing = SWING_MOST;
+		gondolaSwingSpeed = 0;
+	}
+	if (gondolaSwing < -SWING_MOST) {
+		gondolaSwing = -SWING_MOST;
+		gondolaSwingSpeed = 0;
+	}
+	// once the wheel rests and the swing has nearly died, hang exactly straight
+	if (wheelPhase == WHEEL_RESTING && abs(gondolaSwing) < SWING_STILL && abs(gondolaSwingSpeed) < SWING_STILL) {
+		gondolaSwing = 0;
+		gondolaSwingSpeed = 0;
+	}
+
+	// Step 3: a different game got selected (or the tab became empty): the old
+	// tiles shrink back and the new one grows.
+	int newSelectedGame = -1;
+	if (gameCount > 0) {
+		newSelectedGame = visibleGames[selectedIndex];
+	}
+	if (newSelectedGame != selectedGame) {
+		for (int i = 0; i < TILE_POP_COUNT; i++) {
+			if (tilePops[i].gameNumber != -1 && tilePops[i].amount.to > 0) {
+				tweenAim(tilePops[i].amount, 0, SHRINK_FRAMES, EASE_OUT_CUBIC);
+			}
+		}
+		if (newSelectedGame != -1) {
+			growTile(newSelectedGame);
+		}
+		selectedGame = newSelectedGame;
+	}
+	// Move every grow and shrink forward. A tile that has shrunk all the way
+	// is a normal tile again, so its entry is freed.
+	for (int i = 0; i < TILE_POP_COUNT; i++) {
+		if (tilePops[i].gameNumber == -1) {
+			continue;
+		}
+		tweenStep(tilePops[i].amount);
+		if (tweenDone(tilePops[i].amount) && tweenValue(tilePops[i].amount) == 0) {
+			tilePops[i].gameNumber = -1;
 		}
 	}
 
-	int before = carouselPos;
-	carouselPos = carouselPos + mulf32(target - carouselPos, GLIDE_PER_FRAME);
-	// When it is nearly there the glide step rounds down to nothing, so finish the move.
-	if (abs(target - carouselPos) < 8) {
-		carouselPos = target;
-	}
-	carouselSpeed = (carouselPos - before) * 60;
-
+	// Step 4: the fireworks.
 	updateFireworks();
 }
 
@@ -760,7 +1008,7 @@ void sceneDraw(const std::vector<int>& visibleGames) {
 	drawFireworks();
 	drawGroundAndTents();
 	// the wheel turns by one slot for every game the list moves
-	drawWheel(-mulf32(carouselPos, WHEEL_STEP));
+	drawWheel(-mulf32(tweenValue(wheelTween), WHEEL_STEP));
 	drawTiles(visibleGames);
 
 	// Step 3: see-through shapes. The 3D chip draws these after all the solid

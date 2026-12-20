@@ -28,9 +28,11 @@
 // prototype/index.html, so the two can be compared side by side.
 //
 // How numbers work in this file (the DSi has no hardware for decimal math):
-// - Things that glide (the tab pill, the list scroll, the selection bar) keep
-//   their position in 1/16 pixel steps, so they can move by less than a pixel
-//   per frame. pixels() turns such a value back into whole pixels.
+// - Things that move smoothly (the tab pill, the list scroll, the selection
+//   bar) keep their position in 1/16 pixel steps, so they can move by less
+//   than a pixel per frame. pixels() turns such a value back into whole pixels.
+// - The list scroll and the selection bar move with the shared tween from
+//   ease.h. The tab pill still glides (see glide() below).
 // - Angles are whole numbers where 32768 means one full turn.
 // - Time is counted in frames. There are 60 frames in a second.
 #include "bottom.h"
@@ -38,6 +40,7 @@
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "ease.h"
 #include "gfx.h"
 #include "library.h"
 
@@ -60,7 +63,7 @@ static const u16 ICON_BACK_COLOR = col(20, 14, 43);          // #140e2b, shows w
 
 // ---------------------------------------------------------------- sizes and places
 
-// Gliding values are kept in 1/16 pixel steps.
+// Moving positions are kept in 1/16 pixel steps.
 static const int SUBPIXELS = 16;
 
 // The striped background: stripes 20 pixels wide, one every 48 pixels, leaning
@@ -152,10 +155,11 @@ static const Button BUTTONS[BUTTON_COUNT] = {
 	{"PLAY", 162, 88, TAP_PLAY, true},
 };
 
-// Each frame a gliding value closes this share of the distance left, out of 256.
+// Each frame the tab pill closes this share of the distance left, out of 256.
 static const int PILL_GLIDE = 77;          // 30 percent
-static const int LIST_SCROLL_GLIDE = 64;   // 25 percent
-static const int BAR_GLIDE = 90;           // 35 percent
+// The selection bar slides to a new row in 7 frames, fast at first and slowing
+// to a stop (docs/feel.md says 6 to 8). The list scroll uses the same 7 frames.
+static const int HIGHLIGHT_FRAMES = 7;
 // A pressed button goes from 256 (fully pressed) back to 0, 20 per frame (8 percent).
 static const int BUTTON_PRESS_FULL = 256;
 static const int BUTTON_PRESS_DROP = 20;
@@ -198,14 +202,16 @@ static int tabCount = 0;
 static char tabNames[MAX_TABS][16];
 static TabBox tabBoxes[MAX_TABS];
 
-// Gliding values, in 1/16 pixels. The first bottomStep (once there are tabs)
+// Moving positions, in 1/16 pixels. The first bottomStep (once there are tabs)
 // puts them straight where they belong.
 static bool firstStep = true;
 static int pillX = 0;
 static int pillWidth = 0;
 static int tabScroll = 0;      // how far the tabs are slid to the left
-static int listScroll = 0;     // how far the list is scrolled down
-static int barPosition = 0;    // the selection bar's top, measured from the top of the whole list
+// These two are tweens (see ease.h); tweenValue gives where they are right now.
+// Like every global, they start out as all zeros: parked at 0.
+static Tween listScroll;       // how far the list is scrolled down
+static Tween barPosition;      // the selection bar's top, measured from the top of the whole list
 
 // How pressed each button is: 256 = just pressed, 0 = not pressed.
 static int buttonPress[BUTTON_COUNT] = {0, 0, 0};
@@ -533,16 +539,43 @@ void bottomStep(int currentTab, int selectedIndex, int gameCount) {
 		stripeShift = (stripeShift + 1) % STRIPE_REPEAT;
 	}
 
-	// How much of the distance left each gliding value closes this frame.
-	// On the very first step a share of 256 (all of it) puts everything where
-	// it belongs right away, instead of gliding in from the top-left corner.
+	// The list scrolls so the selected row sits in the 2nd row when possible.
+	int mostListScroll = gameCount * ROW_HEIGHT - LIST_HEIGHT;
+	int listScrollTarget = (selectedIndex - 1) * ROW_HEIGHT;
+	if (listScrollTarget > mostListScroll) {
+		listScrollTarget = mostListScroll;
+	}
+	if (listScrollTarget < 0) {
+		listScrollTarget = 0;   // also covers "the whole list fits"
+	}
+	int barTarget = selectedIndex * ROW_HEIGHT;
+
+	// The list scroll and the selection bar slide to their targets.
+	// They use the same number of frames and the same curve on purpose: the
+	// bar's place on the screen is its position minus the scroll, so when the
+	// list scrolls under the bar the two must move in step, or the bar wobbles.
+	// On the very first step they are put where they belong right away.
+	// After that, a new target starts a new slide from wherever they are right
+	// now, so a quick second press never has to wait for the first slide.
+	if (firstStep) {
+		tweenSet(listScroll, listScrollTarget * SUBPIXELS);
+		tweenSet(barPosition, barTarget * SUBPIXELS);
+	}
+	if (listScroll.to != listScrollTarget * SUBPIXELS) {
+		tweenAim(listScroll, listScrollTarget * SUBPIXELS, HIGHLIGHT_FRAMES, EASE_OUT_CUBIC);
+	}
+	if (barPosition.to != barTarget * SUBPIXELS) {
+		tweenAim(barPosition, barTarget * SUBPIXELS, HIGHLIGHT_FRAMES, EASE_OUT_CUBIC);
+	}
+	tweenStep(listScroll);
+	tweenStep(barPosition);
+
+	// How much of the distance left the pill closes this frame. On the very
+	// first step a share of 256 (all of it) puts it where it belongs right
+	// away, instead of gliding in from the top-left corner.
 	int pillShare = PILL_GLIDE;
-	int listScrollShare = LIST_SCROLL_GLIDE;
-	int barShare = BAR_GLIDE;
 	if (firstStep) {
 		pillShare = 256;
-		listScrollShare = 256;
-		barShare = 256;
 	}
 
 	// The pill glides to the current tab. If the tabs are too wide for the
@@ -563,18 +596,6 @@ void bottomStep(int currentTab, int selectedIndex, int gameCount) {
 		tabScroll = glide(tabScroll, scrollTarget * SUBPIXELS, pillShare);
 		firstStep = false;
 	}
-
-	// The list scrolls so the selected row sits in the 2nd row when possible.
-	int mostListScroll = gameCount * ROW_HEIGHT - LIST_HEIGHT;
-	int listScrollTarget = (selectedIndex - 1) * ROW_HEIGHT;
-	if (listScrollTarget > mostListScroll) {
-		listScrollTarget = mostListScroll;
-	}
-	if (listScrollTarget < 0) {
-		listScrollTarget = 0;   // also covers "the whole list fits"
-	}
-	listScroll = glide(listScroll, listScrollTarget * SUBPIXELS, listScrollShare);
-	barPosition = glide(barPosition, selectedIndex * ROW_HEIGHT * SUBPIXELS, barShare);
 
 	// Pressed buttons spring back.
 	for (int button = 0; button < BUTTON_COUNT; button++) {
@@ -607,7 +628,7 @@ static void placeSprites(const std::vector<int>& visibleGames, int selectedIndex
 	}
 
 	// Step 2: the selection bar.
-	int barTop = LIST_TOP + pixels(barPosition) - scrollPixels;
+	int barTop = LIST_TOP + pixels(tweenValue(barPosition)) - scrollPixels;
 	if (barTop > -ROW_CANVAS_HEIGHT && barTop < SCREEN_H) {
 		showStrip(FIRST_BAR_SPRITE, barStrip, barTop, SOLID_ALPHA);
 	}
@@ -623,10 +644,10 @@ static void placeSprites(const std::vector<int>& visibleGames, int selectedIndex
 		int top = rowTop(row, scrollPixels);
 		bool selected = (row == selectedIndex);
 
-		// the dim panel behind every row but the selected one
-		if (!selected) {
-			showStrip(FIRST_PANEL_SPRITE + slot * STRIP_PIECES, panelStrip, top, PANEL_ALPHA);
-		}
+		// The dim panel behind the row. The selected row has one too: the bar
+		// is in front of it and has the same shape, so it hides the panel once
+		// it gets there, and until then the row does not sit on bare stripes.
+		showStrip(FIRST_PANEL_SPRITE + slot * STRIP_PIECES, panelStrip, top, PANEL_ALPHA);
 
 		// The text and icon, if the slot holds this row's game. Otherwise the
 		// slot is still waiting for its new pictures, and stays hidden this frame.
@@ -647,34 +668,53 @@ static void placeSprites(const std::vector<int>& visibleGames, int selectedIndex
 
 // ---------------------------------------------------------------- one frame: repainting
 
-// Repaints the first row slot that shows the wrong thing. Only one per frame:
-// the others wait their turn. Returns true if it painted one.
+// Repaints the slot of one row of the list if it shows the wrong thing.
+// Returns true if it painted, false if the slot was already up to date.
+static bool repaintRowIfOutOfDate(const std::vector<int>& visibleGames, int row, int selectedIndex) {
+	RowSlot& rowSlot = rowSlots[row % ROW_SLOTS];
+	int gameNumber = visibleGames[row];
+	Game& game = games[gameNumber];
+	bool selected = (row == selectedIndex);
+	bool upToDate = rowSlot.row == row && rowSlot.gameNumber == gameNumber &&
+	                rowSlot.selected == selected && rowSlot.favorite == game.favorite;
+	if (upToDate) {
+		return false;
+	}
+	// the icon only has to change when the game does
+	if (rowSlot.gameNumber != gameNumber) {
+		paintRowIcon(rowSlot.icon, game);
+	}
+	paintRowText(rowSlot.text, game, selected);
+	rowSlot.row = row;
+	rowSlot.gameNumber = gameNumber;
+	rowSlot.selected = selected;
+	rowSlot.favorite = game.favorite;
+	return true;
+}
+
+// Repaints one row slot that shows the wrong thing. Only one per frame: the
+// others wait their turn. Returns true if it painted one.
 static bool repaintOneRowSlot(const std::vector<int>& visibleGames, int selectedIndex, int scrollPixels) {
 	int gameCount = visibleGames.size();
+
+	// Step 1: the selected row goes first, so its text turns to the selected
+	// colors on the same frame the selection moves.
+	bool selectedRowExists = selectedIndex >= 0 && selectedIndex < gameCount;
+	if (selectedRowExists && rowIsInList(selectedIndex, scrollPixels)) {
+		if (repaintRowIfOutOfDate(visibleGames, selectedIndex, selectedIndex)) {
+			return true;
+		}
+	}
+
+	// Step 2: the other rows in the list area, from the top down.
 	int firstRow = scrollPixels / ROW_HEIGHT;
 	for (int row = firstRow; row < firstRow + ROW_SLOTS && row < gameCount; row++) {
 		if (!rowIsInList(row, scrollPixels)) {
 			continue;
 		}
-		RowSlot& rowSlot = rowSlots[row % ROW_SLOTS];
-		int gameNumber = visibleGames[row];
-		Game& game = games[gameNumber];
-		bool selected = (row == selectedIndex);
-		bool upToDate = rowSlot.row == row && rowSlot.gameNumber == gameNumber &&
-		                rowSlot.selected == selected && rowSlot.favorite == game.favorite;
-		if (upToDate) {
-			continue;
+		if (repaintRowIfOutOfDate(visibleGames, row, selectedIndex)) {
+			return true;
 		}
-		// the icon only has to change when the game does
-		if (rowSlot.gameNumber != gameNumber) {
-			paintRowIcon(rowSlot.icon, game);
-		}
-		paintRowText(rowSlot.text, game, selected);
-		rowSlot.row = row;
-		rowSlot.gameNumber = gameNumber;
-		rowSlot.selected = selected;
-		rowSlot.favorite = game.favorite;
-		return true;
 	}
 	return false;
 }
@@ -749,7 +789,7 @@ static void paintEmptyMessage(bool show) {
 // ---------------------------------------------------------------- one frame
 
 void bottomDraw(int currentTab, const std::vector<int>& visibleGames, int selectedIndex) {
-	int scrollPixels = pixels(listScroll);
+	int scrollPixels = pixels(tweenValue(listScroll));
 
 	// Part 1: the quick changes, done first so they land while the screen is
 	// between two pictures: slide the striped layer, and move the sprites.
@@ -811,7 +851,7 @@ Tap bottomTap(int x, int y, int* index) {
 
 	// The list: work out which row is under the finger, if that row exists.
 	if (y >= LIST_TOP && y < LIST_TOP + LIST_HEIGHT) {
-		int row = (y - LIST_TOP + pixels(listScroll)) / ROW_HEIGHT;
+		int row = (y - LIST_TOP + pixels(tweenValue(listScroll))) / ROW_HEIGHT;
 		if (row < listCount) {
 			*index = row;
 			return TAP_ROW;
