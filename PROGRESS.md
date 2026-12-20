@@ -17,11 +17,12 @@ Where the redesign stands. Read this after `CLAUDE.md` and `REDESIGN-SPEC.md`. T
   - The return from a game: no splash, fade in from white with the same game selected, the tile pops in.
 - Spec step 6 is complete with the boot splash (`docs/feel.md`, part 4): from white, the "ZACH JAKE" logo pops in inside the empty wheel, the bulbs and the bottom screen's dots light up one by one while the menu looks for games, then the logo fades and the tiles drop onto the wheel. Any button or a tap skips it from frame 30. A slow SD card just makes the bulbs and dots go round again. Coming back from a game still shows no splash.
 - Spec step 7: the second look, Big Picture (blue sky, drifting light bars, rising squares, a row of covers on a floor line with reflections), and the switch between the two looks. The LOOK button on the touch screen switches, and so does "Look" in the settings screen. Both screens fade through white (`docs/feel.md`, part 5). The chosen look is saved in `settings.ini` as `skin`. Night Park is the default. The splash, the launch and the return all work in both looks.
+- Spec step 8: the menu sounds (`docs/feel.md`, part 6). A tick for moving, two notes for tabs, favorite and unfavorite notes, a whoosh for the launch, a chime for the return and one for the splash. All made by `tools/make_sounds.py`, nothing downloaded. "Sound" in the settings screen switches them off, and that is saved. **Nobody has listened to them yet**: they were only measured (length, loudness, which frame they start on).
 - Launching a game and returning to the menu still work, with the same game selected on return (tested with the hello world test app, started by A, by the PLAY button and by tapping the selected row; a game with no emulator shows "Couldn't start" after the screens fade back). Tested again with A after the splash round, and in both looks after the skin round.
 
 ## Not done
 
-- Step 8: sounds.
+- A person has to listen to the sounds. To hear them on the computer: `python3 tools/make_sounds.py --wav some-folder` writes one .wav file per sound. Or run the menu in melonDS in a window (see "Build and test").
 - Step 9: `README.md`. It still describes v1 (old screenshot, old D-pad controls).
 - Nothing has run on a real DSi yet.
 
@@ -33,6 +34,7 @@ Where the redesign stands. Read this after `CLAUDE.md` and `REDESIGN-SPEC.md`. T
 - `source/gfx.cpp`: screen setup and 2D drawing onto "canvases" (top text layer, bottom screen, a 32x32 scratch canvas for icons, a 256x32 one for list rows).
 - `source/main.cpp`: game list, tabs, buttons and touch, top screen text, the splash, hand off, launch, return and skin switch timelines, the v1 settings screen and popups.
 - The splash is split three ways: main.cpp counts its frames and says when things start ("boot splash" and "hand off from the splash" sections), scene.cpp draws the logo, veil, bulbs and dropping tiles (`sceneSplash...`, `sceneDropTiles`), bottom.cpp draws the dots and fades the menu in (`bottomSplash...`).
+- `source/sound.cpp`: starts and stops the sounds (`menuSoundPlay`, `menuSoundStop`). main.cpp says when. The sounds themselves are the lists of numbers in `source/sound_data.h`, which `tools/make_sounds.py` writes. To change a sound, change the script and run it again. Never edit `sound_data.h` by hand.
 - `source/ease.cpp`: the easing curves and the small tween that every timed move uses.
 - Untouched: `launch.cpp`, `library.cpp`, `nds_loader_arm9.c`, `bootloader/`, `bootstub/`, fonts.
 
@@ -78,6 +80,12 @@ Skins (step 7):
 - **The splash in Big Picture lights up the floor line**, since there is no wheel with bulbs. See `docs/feel.md`.
 - **Loading the other look takes about 6 frames in one go** (saving to the SD card, repainting the stripes). It happens while both screens are white. The speed check shows it as one very long frame.
 
+Sounds (step 8):
+
+- **More sounds than the spec lists, and different ones.** The spec has five beeps (launch as four rising notes, "back" as one low note). The brief for this round asked for seven: a tick, tabs, favorite, unfavorite, a whoosh for the launch, a chime for the return and a chime for the splash. There is no "back" sound.
+- **The settings screen has 9 rows now** ("Sound" is new), so each row is 2 pixels shorter.
+- **The program grew from 382 KB to 451 KB.** 67 KB of that is the sounds.
+
 The feel round changed more of the spec's motion (the glide, the launch length, the fade from black on return). Those changes and their reasons are in `docs/feel.md`, under "Choices the rules leave open" and "Changes after testing".
 
 ## Frame rate
@@ -86,19 +94,20 @@ Measured in melonDS in DS mode, not on a real DSi. Hold SELECT in the menu to se
 
 | What is happening | FPS | Average frame | Worst frame |
 | --- | --- | --- | --- |
-| Night Park: sitting still | 60 | 16% | 42% |
+| Night Park: sitting still | 60 | 16% | 52% |
 | Night Park: tapping the D-pad fast | 60 | 49% | 76% |
-| Night Park: holding the D-pad | 60 | 51% | 76% |
-| Night Park: changing tabs | 60 | 43% | 72% |
+| Night Park: holding the D-pad | 60 | 56% | 82% |
+| Night Park: changing tabs | 60 | 32% | 76% |
 | Night Park: starting a launch and calling it off, over and over | 60 | 17% | 55% |
 | Night Park: the hand off after the splash | 60 | 24% | 53% |
-| Big Picture: sitting still | 60 | 8% | 45% |
-| Big Picture: holding the D-pad | 60 | 43% | 73% |
-| Big Picture: changing tabs | 60 | 22% | 63% |
+| Big Picture: sitting still | 60 | 9% | 50% |
+| Big Picture: holding the D-pad | 60 | 46% | 90% |
+| Big Picture: changing tabs | 60 | 23% | 76% |
 | Switching looks (either way) | 57 for one second | 22% | about 600%, under white |
 
 - Percent means "of the time one frame has". Anything under 100% means no dropped frame.
-- Sitting still, holding the D-pad and changing tabs were measured again in both looks after the skin round. Night Park did not get slower. Big Picture's scene is cheaper to draw than the park (8% against 16% sitting still).
+- Sitting still, holding the D-pad and changing tabs were measured again in both looks with the sounds on (the numbers in the table). Starting a sound costs a little: the worst frame while holding the D-pad went from 76% to 82% in Night Park and from 73% to 90% in Big Picture, and while changing tabs from 72% to 76% and from 63% to 76%. Still no dropped frame. The tapping, launch and hand off rows are from before the sounds.
+- Before the sounds, sitting still, holding the D-pad and changing tabs were measured in both looks after the skin round. Night Park did not get slower. Big Picture's scene is cheaper to draw than the park (8% against 16% sitting still).
 - Switching looks has one frame that takes as long as 6: the new look is saved and the bottom screen repainted while both screens are white. Three frames get skipped in that second, and nobody can see it. Everything the player can see stays at 60.
 - The launch and hand off rows are from before the skin round. Moving costs more than before it (holding was 44% with a worst frame of 55%), because a held D-pad now moves 10 games a second and each move restarts the title's slide-in and repaints a list row. The launch and the return add almost nothing.
 - What the big jobs cost, in percent of one frame: 3D scene 10 to 19, title strip on the top screen 25 to 29, repainting one list row about 30, repainting the tab row about 30, repainting the bar 15.
@@ -147,6 +156,19 @@ Checking motion: `film` saves one picture per frame (60 a second) plus `top.png`
 (sleep 0.3; python3 tools/emu.py key Down) & python3 tools/emu.py film out 1.5
 ```
 
+Checking sounds (nobody can hear them, so record and measure): `tools/sound_test.py` sends melonDS's sound to a private output that goes nowhere, so nothing plays on the computer's speakers, and `emu.py film ... sound` records it together with the film.
+
+```
+(start melonDS on the hidden display as above, then right away:)
+python3 tools/sound_test.py quiet               # melonDS now plays into the private output
+python3 tools/emu.py hover
+(sleep 0.3; python3 tools/emu.py key Right) & python3 tools/emu.py film out 1.5 sound
+python3 tools/sound_test.py list out            # every sound: start and end frame, length, loudness
+python3 tools/sound_test.py done                # when finished: take the private output away
+```
+
+`python3 tools/make_sounds.py` prints each sound's length and loudness as it is made, and refuses to write the file if one is out of its range.
+
 Checking launch and return: pick "hello built with devkitARM", press A (the X key), wait for the app, then press START (Enter) inside it. The app exits and the menu comes back.
 
 ## Gotchas
@@ -159,6 +181,10 @@ Emulator:
 - melonDS settings are in `~/.var/app/net.kuribo64.melonDS/config/melonDS/melonDS.toml`. The SD folder goes in a top-level `[DLDI]` table. If you add `[Instance0.Something]`, add an empty `[Instance0]` line first or melonDS crashes when saving.
 - `sudo` cannot ask for a password from a background command. `xdotool` is not installed and not needed.
 - `test-sd/zachjake/settings.ini` can look like junk on the computer after melonDS is killed. That is melonDS's copy of the folder, not the menu: inside one run the menu saves and reads it fine. To start clean, delete `zachjake-test-sd.bin` and `zachjake-test-sd.bin.idx` next to `melonDS.toml` and run `tools/make_test_sd.sh` again.
+- **If the menu does not come back from a game in melonDS (both screens stay white), suspect melonDS's SD card file first.** melonDS keeps its own copy of `test-sd/` in `zachjake-test-sd.bin`, and killing melonDS over and over damages it. This cost a long hunt in the sounds round: the bigger `zachjake.nds` was stored scrambled in that file, so the return loaded junk, while a menu that was 68 KB smaller still worked. Delete `zachjake-test-sd.bin` and `zachjake-test-sd.bin.idx` next to `melonDS.toml` and start melonDS again: it makes a fresh copy from `test-sd/`.
+- melonDS plays the menu's sounds on the computer's speakers unless its sound is sent somewhere else. Run `python3 tools/sound_test.py quiet` right after starting it (see "Checking sounds"). Passing `PULSE_SINK` to flatpak does not work.
+- The sound recording of `emu.py film ... sound` starts about 14 frames after the film's first picture. A sound that starts earlier than that (the splash chime, if the film starts right at boot) is cut off at the front. Start a second, longer recording before melonDS (`ffmpeg -f pulse -i zachjake-test.monitor -t 9 early.wav`) and line the two up by the sound they share.
+- Sounds in a recording start 1 to 2 frames after the picture shows the same thing. That is melonDS and the recorder, and it is the same for every sound. Compare sounds with each other, not with zero.
 - Screenshots are over 0.1 seconds late, so short things (a button shrinking) need the tap started in the background and the shot taken at once: `(python3 tools/emu.py tap 40 165 &); python3 tools/emu.py shot out.png`.
 - Check small details by zooming in or counting pixels, not by looking at a row of small screenshots. For motion, read numbers off the filmed frames (where the yellow tile frame is, how bright the screen is) instead of judging by eye.
 - Starting melonDS straight into the menu skips the part where a real DSi loads the menu. So a normal start in the emulator shows a few white frames before the splash, and a return from a game shows white the whole way.
@@ -172,6 +198,13 @@ Build and git:
 
 - Keep the `-u "$(id -u):$(id -g)"` flag on docker, or the build files end up owned by root.
 - This repo's git author is set to "Pouya" with GitHub's no-reply address (in `.git/config`), so the school email stays out of the public history. Do not change it without asking.
+
+Sounds:
+
+- `soundPlaySample` waits for the sound chip's side to answer with a channel number, so starting a sound costs a few percent of a frame. Do not start sounds every frame.
+- A sound's samples must start on a 4-byte boundary and its size must be a whole number of 4 bytes. `make_sounds.py` takes care of both.
+- The DS has 16 sound channels and a finished sound frees its channel by itself. `sound.cpp` remembers which sound used each channel last, so stopping one sound can never cut off another.
+- Nothing has to be stopped before a game starts: the loader switches every sound channel off itself.
 
 Launch and return:
 

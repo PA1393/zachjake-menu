@@ -60,6 +60,17 @@ The menu has two looks, Night Park and Big Picture. The LOOK button on the touch
 
 Parts 1 to 4 apply to both looks. In Big Picture the row of covers glides the way the wheel turns, the selected cover pops, and the launch and the return are the same.
 
+## 6. Sounds
+
+Seven short sounds, all from notes of C major, all made by `tools/make_sounds.py`. "Sound" in the settings screen switches them off.
+
+- Selection move: a tiny quiet tick, 35 ms, on the frame of the press. Each tick plays a little higher or lower than the last, anywhere up to 4 percent either way. Two ticks never play on top of each other: a new tick stops the last one first.
+- Changing tabs: two quick rising notes, 110 ms, on the press.
+- Favorite: two rising notes, 180 ms. Unfavorite: one lower note, 120 ms.
+- Launch: a rising whoosh, 800 ms, which is the whole launch (48 frames). It starts on launch frame 0 and is loudest at frame 42, when both screens have turned white. If B calls the launch off, the whoosh stops at once.
+- Return from a game: a soft chime, 300 ms, on the frame the fade from white starts.
+- Boot splash: a chime, 560 ms, on the first frame of the splash, as the logo starts to pop.
+
 ## Choices the rules leave open
 
 The rules above do not say these, so they were picked while building. Change them freely.
@@ -126,6 +137,20 @@ Return from a game:
 - A button still held from quitting the game (START, A) does not count as a new press in the menu.
 - If A or PLAY is pressed before the return animation is over, the return ends at once and the launch starts as normal.
 
+Sounds:
+
+- The notes: the tick is one short E6. Tabs are E5 then G5. Favorite is C6 then G6, unfavorite is one G4. The return chime is C5, E5 and G5 with a soft start. The splash chime is C5, E5, G5, C6, one after the other. The whoosh is a hiss that gets brighter plus a tone gliding up from C4 to C6.
+- The tick is much quieter than the rest (volume 36 of 127, the others 90 to 110), because it plays far more often than anything else.
+- "Stop the last one first" is done for every sound, not only the tick. The same sound never plays twice at once.
+- Tapping another row on the touch screen ticks too. With only one game in the list the D-pad moves nothing, so there is no tick.
+- The whoosh's loudest moment is 700 ms in, which is launch frame 42. Its last 100 ms fade out while the screens hold white.
+- Skipping the splash does not cut the chime off. The earliest skip is at frame 30 and the chime is over by frame 34.
+- A return from a game plays only the return chime, never the splash chime.
+- Switching looks, opening the settings screen and moving inside it are silent. Nobody asked for sounds there. Switching "Sound" on answers with the tab sound, so the player hears what they get.
+- The "No SD card" screen is silent.
+- The setting is saved as `sound=` in `settings.ini`, like the look. It starts as on.
+- The sounds are 16,000 samples a second, one channel, and sit inside the program (67 KB). They are played with libnds's plain `soundPlaySample`. No music library is needed.
+
 ## Changes after testing
 
 Numbers above that were changed after looking at the result in the emulator, and why.
@@ -157,4 +182,16 @@ Switching looks and Big Picture:
 - Measured on film in melonDS, switching with LOOK: the fade to white takes 14 frames, the screens stay white for 15 frames (12 by the timeline plus about 3 for the frames skipped while the look loads), and the fade in takes 20. From the settings screen: 14 frames to white, 14 white, 20 in. On the first frame of the fade in, every icon, list row, tab and button is already there in the new colors.
 - Measured, one move in Big Picture: the selected cover is 6 pixels past its place 11 frames after the press and back in place at frame 18. Same as the wheel.
 - Measured, launch in Big Picture: both screens are white 42 frames after the press, the same as in Night Park.
+- Nothing had to be changed after testing.
+
+Sounds:
+
+- **Nobody has listened to the sounds yet.** Everything below is measured, in melonDS, by recording the sound together with the film (`tools/sound_test.py`). Whether they sound nice is for a person to judge.
+- From the script, before the DSi plays them: tick 35 ms, tabs 110 ms, favorite 180 ms, unfavorite 120 ms, whoosh 800 ms (loudest 10 ms at 702 ms), return 300 ms, splash 560 ms. Every sound peaks at 90 percent of full scale and starts and ends on silence.
+- Recorded from melonDS: tick 30 to 34 ms with a peak of -18 dB, tabs 108 to 110 ms at -9.5 dB, favorite 176 ms at -9.2 dB, unfavorite 116 ms at -8.9 dB, whoosh 748 to 754 ms at -8.3 dB, return 288 to 292 ms at -10 dB, splash 543 to 546 ms at -9.1 dB. The recorded lengths are a few ms short because the last quiet bit of each sound is too quiet to count.
+- On the right frame: every sound starts 1 to 2 film frames after the first frame that shows its action (tick 1.6 to 1.7, tabs 1.6 to 1.7, favorite 1.9 to 2.0, unfavorite 1.6 to 1.8, return 1.1 to 1.6, splash 1.3 to 1.6). The delay is the same for all of them, so it is how long melonDS and the recorder take to pass sound on, not the menu being late.
+- The whoosh is at its loudest 42.5 to 42.9 film frames after the first frame that shows the press. Take off the same 1 to 2 frames and that is launch frame 41 to 42. The same in both looks.
+- Calling a launch off with B: the whoosh stops within one frame of the frame the screens start fading back.
+- Holding the D-pad: one tick every 6 frames, each about 32 ms long, so there are about 4 silent frames between two ticks. 14 ticks in a row had pitches from 1270 to 1374 Hz, which is 3.6 percent below to 4.2 percent above E6.
+- With sound off, a move, two tab changes, a favorite, an unfavorite, a launch and a return recorded nothing at all. The setting was still off after coming back from a game.
 - Nothing had to be changed after testing.

@@ -23,6 +23,14 @@
 #                                        background first:
 #                                          (sleep 0.3; python3 tools/emu.py key Down) &
 #                                          python3 tools/emu.py film out 1.5
+#   python3 tools/emu.py film dir 1.5 sound   the same, and also record what melonDS plays into
+#                                        dir/sound.wav. dir/sound_start.txt then holds how many
+#                                        seconds after frame_001 the first sample of sound.wav
+#                                        was played (it can be a little below zero).
+#                                        Run 'python3 tools/sound_test.py quiet' first: it sends
+#                                        melonDS's sound to the private output this records from.
+#                                        'python3 tools/sound_test.py list dir' then lists the
+#                                        sounds in the film.
 #   python3 tools/emu.py win             print the melonDS window position and size
 import ctypes, os, subprocess, sys, time
 
@@ -91,11 +99,31 @@ elif command == "film":
     x, y, width, height = screens_box()
     folder = sys.argv[2]
     seconds = sys.argv[3]
+    with_sound = len(sys.argv) > 4 and sys.argv[4] == "sound"
     os.makedirs(folder, exist_ok=True)
-    # Step 1: one picture per frame.
-    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "x11grab", "-draw_mouse", "0",
-                    "-framerate", "60", "-video_size", "%dx%d" % (width, height),
-                    "-i", ":99+%d,%d" % (x, y), "-t", seconds, folder + "/frame_%03d.png"], check=True)
+    grab_screen = ["-f", "x11grab", "-draw_mouse", "0", "-framerate", "60",
+                   "-video_size", "%dx%d" % (width, height), "-t", seconds, "-i", ":99+%d,%d" % (x, y)]
+    if not with_sound:
+        # Step 1: one picture per frame.
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y"] + grab_screen + [folder + "/frame_%03d.png"], check=True)
+    else:
+        # Step 1a: film the picture and the sound into one file. Both keep the
+        # computer's clock time (-copyts), which is what keeps them in step.
+        movie = folder + "/film.mkv"
+        grab_sound = ["-f", "pulse", "-fragment_size", "1024", "-t", seconds, "-i", "zachjake-test.monitor"]
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-copyts"] + grab_screen + grab_sound +
+                       ["-c:v", "ffv1", "-c:a", "pcm_s16le", movie], check=True)
+        # Step 1b: split it into one picture per frame and one sound file.
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", movie, "-map", "0:v",
+                        "-fps_mode", "passthrough", folder + "/frame_%03d.png"], check=True)
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", movie, "-map", "0:a", folder + "/sound.wav"], check=True)
+        # Step 1c: when did each one start? ffprobe prints the picture's start
+        # time, then the sound's. Write down how much later the sound started.
+        starts = subprocess.run(["ffprobe", "-loglevel", "error", "-show_entries", "stream=start_time",
+                                 "-of", "csv=p=0", movie], check=True, capture_output=True, text=True).stdout.split()
+        with open(folder + "/sound_start.txt", "w") as note:
+            note.write("%.4f\n" % (float(starts[1]) - float(starts[0])))
+        os.remove(movie)
     # Step 2: for each screen, all frames side by side, 6 to a row, read left to right.
     frame_count = len([name for name in os.listdir(folder) if name.startswith("frame_")])
     rows = (frame_count + 5) // 6

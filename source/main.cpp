@@ -11,6 +11,8 @@
 //           START = settings, B = back. B during the launch animation calls it off.
 //           Hold SELECT to see how fast the menu is running.
 //           Any button or a tap skips the splash that shows when the DSi is switched on.
+//           Short sounds go with moving, changing tabs, favorites, starting a game,
+//           coming back from one, and the splash (sound.cpp). Settings can switch them off.
 // Touch:    tap a tab to switch to it, tap a game to pick it, tap it again to play.
 //           FAVE and PLAY do the same as X and A. LOOK switches between the two looks.
 #include <nds.h>
@@ -22,6 +24,7 @@
 #include "gfx.h"
 #include "scene.h"
 #include "skin.h"
+#include "sound.h"
 #include "bottom.h"
 #include "library.h"
 #include "launch.h"
@@ -102,12 +105,17 @@ static void moveSel(int step) {
 	if (gameCount == 0) {
 		return;
 	}
+	int selectedBefore = sel;
 	sel = sel + step;
 	if (sel < 0) {
 		sel = gameCount - 1;
 	}
 	if (sel >= gameCount) {
 		sel = 0;
+	}
+	// a tiny tick for every move (with only one game in the list nothing moves)
+	if (sel != selectedBefore) {
+		menuSoundPlay(SOUND_MOVE);
 	}
 }
 
@@ -406,13 +414,17 @@ static void fadeToWhiteAndWait(int frames) {
 // player asked for the other look: then both screens are white when it
 // returns, and the caller switches looks and fades the menu back in.
 static bool settingsMenu(void) {
-	enum { S_LOOK, S_CPU, S_DSMODE, S_RESCAN, S_EMUS, S_RESTART, S_ABOUT, S_BACK, S_COUNT };
+	enum { S_LOOK, S_SOUND, S_CPU, S_DSMODE, S_RESCAN, S_EMUS, S_RESTART, S_ABOUT, S_BACK, S_COUNT };
+	// The 9 rows on the bottom screen: each takes 21 pixels, starting at row 2.
+	const int ROW_SPACING = 21;
+	const int FIRST_ROW_Y = 2;
 	int item = 0;
 	waitRelease();
 	while (pmMainLoop()) {
 		const char* labels[S_COUNT];
 		std::string values[S_COUNT];
 		labels[S_LOOK] = "Look";            values[S_LOOK] = skin().name;
+		labels[S_SOUND] = "Sound";          values[S_SOUND] = settings.sound ? "On" : "Off";
 		labels[S_CPU] = "Fast CPU (DSi)";   values[S_CPU] = settings.fastCpu ? "On" : "Off";
 		labels[S_DSMODE] = "DS games open with"; values[S_DSMODE] = settings.dsGamesUseBootstrap ? "nds-bootstrap" : "Direct";
 		labels[S_RESCAN] = "Find games again";
@@ -423,6 +435,7 @@ static bool settingsMenu(void) {
 
 		static const char* help[S_COUNT] = {
 			"Switch between the two looks: Night Park and Big Picture.",
+			"The menu's little sounds: moving, tabs, favorites, starting a game.",
 			"Runs the menu at the DSi's full 133 MHz speed so it feels snappier. Only works in DSi mode.",
 			"nds-bootstrap runs DS game files from the SD card (needs TWiLight Menu++ installed). "
 			"Direct only works for homebrew apps.",
@@ -445,13 +458,13 @@ static bool settingsMenu(void) {
 
 		gradientV(BOTTOM, 0, 0, 256, 192, skin().backgroundBottom, skin().backgroundTop);
 		for (int i = 0; i < S_COUNT; i++) {
-			int y = 4 + i * 23;
+			int y = FIRST_ROW_Y + i * ROW_SPACING;
 			bool on = i == item;
-			fillRoundRect(BOTTOM, 6, y, 244, 21, 6, on ? skin().accent : skin().panel);
+			fillRoundRect(BOTTOM, 6, y, 244, ROW_SPACING - 2, 6, on ? skin().accent : skin().panel);
 			u16 c = on ? skin().onAccent : skin().text;
-			drawText(BOTTOM, 14, y + 4, labels[i], SMALL, c);
+			drawText(BOTTOM, 14, y + 3, labels[i], SMALL, c);
 			if (!values[i].empty())
-				drawText(BOTTOM, 242 - textWidth(values[i].c_str(), SMALL), y + 4, values[i].c_str(), SMALL, c);
+				drawText(BOTTOM, 242 - textWidth(values[i].c_str(), SMALL), y + 3, values[i].c_str(), SMALL, c);
 		}
 		gfxFlush();
 
@@ -467,7 +480,7 @@ static bool settingsMenu(void) {
 			if (k & KEY_TOUCH) {
 				touchPosition tp;
 				touchRead(&tp);
-				int i = (tp.py - 4) / 23;
+				int i = (tp.py - FIRST_ROW_Y) / ROW_SPACING;
 				if (i >= 0 && i < S_COUNT) { item = i; pick = i; }
 				break;
 			}
@@ -478,6 +491,13 @@ static bool settingsMenu(void) {
 		case S_LOOK:
 			fadeToWhiteAndWait(SKIN_SWITCH_FADE_OUT_FRAMES);
 			return true;
+		case S_SOUND:
+			settings.sound = !settings.sound;
+			menuSoundSetOn(settings.sound);
+			// switching it on answers with a sound, so the player hears what they get
+			menuSoundPlay(SOUND_TAB);
+			saveSettings();
+			break;
 		case S_CPU:
 			settings.fastCpu = !settings.fastCpu;
 			if (isDSiMode()) setCpuClock(settings.fastCpu);
@@ -642,6 +662,8 @@ static void runSplash(void) {
 	scanKeys();
 	tweenStart(screenFade, 4096, 0, SPLASH_FADE_FRAMES, EASE_OUT_CUBIC);
 	splashRefreshCount = refreshCount;
+	// a short chime as the logo pops in
+	menuSoundPlay(SOUND_SPLASH);
 
 	// Step 2: frames 0 to 12. The screens fade in and the logo pops in.
 	while (pmMainLoop() && splashFrame < SPLASH_SCAN_FRAME) {
@@ -751,6 +773,7 @@ static void stepLaunch(void) {
 // fade back to normal over 'fadeBackFrames' frames.
 static void callOffLaunch(int fadeBackFrames) {
 	launchFrame = -1;
+	menuSoundStop(SOUND_LAUNCH);
 	sceneTileHome();
 	tweenAim(screenFade, 0, fadeBackFrames, EASE_OUT_CUBIC);
 }
@@ -821,6 +844,8 @@ static void stepReturn(void) {
 	if (returnFrame == 0) {
 		tweenStart(screenFade, 4096, 0, RETURN_FADE_FRAMES, EASE_OUT_CUBIC);
 		sceneSwingGondolas();
+		// a soft chime as the menu shows up again
+		menuSoundPlay(SOUND_RETURN);
 	}
 	if (returnFrame == RETURN_POP_START) {
 		sceneTilePop();
@@ -981,6 +1006,9 @@ static void startSelectedGame(void) {
 	bottomPressButton(TAP_PLAY);
 	sceneTileDip();
 	launchFrame = 0;
+	// The whoosh is 48 frames long and loudest at frame 42, which is when both
+	// screens have turned white.
+	menuSoundPlay(SOUND_LAUNCH);
 }
 
 // Marks the selected game as a favorite, or takes the mark away.
@@ -991,6 +1019,12 @@ static void toggleSelectedFavorite(void) {
 	}
 	bottomPressButton(TAP_FAVE);
 	toggleFavorite(*game);
+	// two rising notes for a new favorite, one lower note when it is taken away
+	if (game->favorite) {
+		menuSoundPlay(SOUND_FAVE);
+	} else {
+		menuSoundPlay(SOUND_UNFAVE);
+	}
 	// on the FAVES tab the game leaves the list right away
 	if (tabs[tabIdx] == TAB_FAV) {
 		buildList();
@@ -1048,6 +1082,7 @@ static void changeTab(int newTab) {
 	tabIdx = newTab;
 	settings.lastTab = tabIdx;
 	buildList();
+	menuSoundPlay(SOUND_TAB);
 	// nudge the wheel so the new set of games slides in
 	sceneSpinIn(sel, 3, TAB_SPIN_FRAMES);
 }
@@ -1067,6 +1102,7 @@ static void handleTouch(void) {
 			startSelectedGame();
 		} else {
 			sel = index;
+			menuSoundPlay(SOUND_MOVE);
 		}
 	} else if (tap == TAP_FAVE) {
 		toggleSelectedFavorite();
@@ -1092,6 +1128,7 @@ int main(int argc, char** argv) {
 	gfxInit();
 	sceneInit();
 	bottomInit();
+	menuSoundInit();
 	irqSet(IRQ_VBLANK, onScreenRefresh);
 	// A held button repeats after 18 frames, then every 6 frames.
 	keysSetRepeat(18, 6);
@@ -1112,6 +1149,7 @@ int main(int argc, char** argv) {
 	// has been shown yet (both screens are still white).
 	useSkin(settings.skin);
 	showSkin();
+	menuSoundSetOn(settings.sound);
 
 	// When a game or app exits, come back to this menu (not /BOOT.NDS)
 	struct stat st;

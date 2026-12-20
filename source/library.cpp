@@ -62,6 +62,7 @@ static void loadSettings(void) {
 		if (eq == std::string::npos) continue;
 		std::string k = l.substr(0, eq), v = l.substr(eq + 1);
 		if (k == "skin") settings.skin = atoi(v.c_str());
+		else if (k == "sound") settings.sound = v == "1";
 		else if (k == "fast_cpu") settings.fastCpu = v == "1";
 		else if (k == "ds_games_use_nds_bootstrap") settings.dsGamesUseBootstrap = v == "1";
 		else if (k == "last_path") settings.lastPath = v;
@@ -72,6 +73,7 @@ static void loadSettings(void) {
 void saveSettings(void) {
 	std::vector<std::string> l;
 	l.push_back("skin=" + std::to_string(settings.skin));
+	l.push_back(std::string("sound=") + (settings.sound ? "1" : "0"));
 	l.push_back(std::string("fast_cpu=") + (settings.fastCpu ? "1" : "0"));
 	l.push_back(std::string("ds_games_use_nds_bootstrap=") + (settings.dsGamesUseBootstrap ? "1" : "0"));
 	l.push_back("last_path=" + settings.lastPath);
