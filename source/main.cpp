@@ -1,6 +1,6 @@
 // Zach Jake Menu - a custom home menu for the Nintendo DSi.
 //
-// Top screen:    clock, battery, and a big view of the selected game.
+// Top screen:    a 3D night park where the games ride a Ferris wheel (scene.cpp).
 // Bottom screen: tabs for each system, the game list, and touch buttons.
 //
 // Controls: D-pad = move, L/R = change tab, A = play, X = favorite,
@@ -11,6 +11,7 @@
 #include <time.h>
 #include <algorithm>
 #include "gfx.h"
+#include "scene.h"
 #include "library.h"
 #include "launch.h"
 #include "nds_loader_arm9.h"
@@ -112,14 +113,14 @@ static void moveSel(int d) {
 
 // ---------------------------------------------------------------- drawing helpers
 
-static void drawTriangle(Screen s, int cx, int cy, int size, bool up, u16 c) {
+static void drawTriangle(Canvas s, int cx, int cy, int size, bool up, u16 c) {
 	for (int i = 0; i < size; i++) {
 		int y = up ? cy - size / 2 + i : cy + size / 2 - i;
 		fillRect(s, cx - i, y, i * 2 + 1, 1, c);
 	}
 }
 
-static void drawStar(Screen s, int x, int y, u16 c) {  // small 9x9 star
+static void drawStar(Canvas s, int x, int y, u16 c) {  // small 9x9 star
 	static const char* star[9] = {
 		"....#....", "....#....", "...###...", "#########", ".#######.",
 		"..#####..", "..##.##..", ".##...##.", ".#.....#.",
@@ -127,33 +128,6 @@ static void drawStar(Screen s, int x, int y, u16 c) {  // small 9x9 star
 	for (int j = 0; j < 9; j++)
 		for (int i = 0; i < 9; i++)
 			if (star[j][i] == '#') fillRect(s, x + i, y + j, 1, 1, c);
-}
-
-static void drawBattery(Screen s, int x, int y) {
-	unsigned st = pmGetBatteryState();
-	int level = PM_BATT_LEVEL(st);
-	bool charging = st & PM_BATT_CHARGING;
-	fillRoundRect(s, x, y, 24, 12, 2, T->text);
-	fillRect(s, x + 24, y + 3, 2, 6, T->text);
-	fillRect(s, x + 2, y + 2, 20, 8, T->bgTop);
-	int w = (level * 20 + 14) / 15;
-	u16 c = level <= 3 ? col(255, 70, 60) : (charging ? col(255, 210, 40) : col(90, 220, 110));
-	if (w > 0) fillRect(s, x + 2, y + 2, w, 8, c);
-}
-
-// Badge used for games without a DS icon (GBA, SNES, ...)
-static void drawBadge(Screen s, int x, int y, int size, int sys) {
-	const SystemInfo& si = systemInfo(sys);
-	fillRoundRect(s, x, y, size, size, size / 5, si.color);
-	blendRect(s, x + 2, y + size / 2, size - 4, size / 2 - 2, col(0, 0, 0), 50);
-	FontSize f = size >= 48 ? BIG : SMALL;
-	drawTextCentered(s, x + size / 2, y + (size - fontHeight(f)) / 2, si.tab, f, col(255, 255, 255));
-}
-
-static void drawGameArt(Screen s, int x, int y, Game& g, int scale) {
-	loadGameInfo(g);
-	if (g.hasIcon) drawNdsIcon(s, x, y, g.iconTiles, g.iconPal, scale);
-	else drawBadge(s, x, y, 32 * scale, g.system);
 }
 
 // Breaks text into lines that fit 'maxW' pixels
@@ -178,66 +152,6 @@ static std::vector<std::string> wrap(const std::string& text, int maxW, FontSize
 	if (!word.empty()) flushWord();
 	if (!line.empty()) out.push_back(line);
 	return out;
-}
-
-// ---------------------------------------------------------------- top screen
-
-static void drawTop(void) {
-	gradientV(TOP, 0, 0, 256, 192, T->bgTop, T->bgBottom);
-
-	// header bar
-	blendRect(TOP, 0, 0, 256, 20, T->panel, 200);
-	drawText(TOP, 6, 4, "ZACH JAKE MENU", SMALL, T->accent);
-	time_t now = time(NULL);
-	struct tm* tm = localtime(&now);
-	char clock[16];
-	int h12 = tm->tm_hour % 12 == 0 ? 12 : tm->tm_hour % 12;
-	snprintf(clock, sizeof(clock), "%d:%02d %s", h12, tm->tm_min, tm->tm_hour < 12 ? "AM" : "PM");
-	drawText(TOP, 256 - 36 - textWidth(clock, SMALL), 4, clock, SMALL, T->text);
-	drawBattery(TOP, 256 - 30, 4);
-
-	Game* g = current();
-	if (!g) {
-		drawTextCentered(TOP, 128, 70, games.empty() ? "No games found" : "Nothing here yet", BIG, T->text);
-		const char* hint = games.empty() ? "Put games on the SD card, then pick Rescan in Settings."
-		                                 : (tabs[tabIdx] == TAB_FAV ? "Press X on a game to add it here."
-		                                                            : "Games you play show up here.");
-		int y = 100;
-		for (auto& l : wrap(hint, 220, SMALL)) { drawTextCentered(TOP, 128, y, l.c_str(), SMALL, T->dim); y += 14; }
-		return;
-	}
-
-	// card with the game's art and name
-	fillRoundRect(TOP, 10, 30, 236, 110, 10, T->panel);
-	fillRoundRect(TOP, 20, 40, 88, 88, 8, mixColor(T->panel, col(0, 0, 0), 60));
-	drawGameArt(TOP, 32, 52, *g, 2);
-
-	auto lines = wrap(g->title, 126, BIG);
-	int y = 44;
-	for (int i = 0; i < (int)lines.size() && i < 3; i++) {
-		drawText(TOP, 116, y, lines[i].c_str(), BIG, T->text, 126);
-		y += 22;
-	}
-	drawText(TOP, 116, y + 2, g->sub.c_str(), SMALL, T->dim, 126);
-
-	// system pill
-	const SystemInfo& si = systemInfo(g->system);
-	int pw = textWidth(si.name, SMALL) + 14;
-	fillRoundRect(TOP, 116, 116, pw, 16, 8, si.color);
-	drawText(TOP, 123, 117, si.name, SMALL, col(255, 255, 255));
-	if (g->favorite) drawStar(TOP, 116 + pw + 6, 119, col(255, 210, 40));
-
-	// file path
-	std::string path = g->path;
-	if (path.compare(0, sdRoot.size(), sdRoot) == 0) path = "/" + path.substr(sdRoot.size());
-	drawText(TOP, 14, 146, path.c_str(), SMALL, T->dim, 228);
-
-	// controls help + count
-	blendRect(TOP, 0, 172, 256, 20, T->panel, 200);
-	drawText(TOP, 6, 176, "A Play   X Fave   START Menu", SMALL, T->dim, 200);
-	char count[24];
-	snprintf(count, sizeof(count), "%d/%d", sel + 1, (int)visible.size());
-	drawText(TOP, 250 - textWidth(count, SMALL), 176, count, SMALL, T->text);
 }
 
 // ---------------------------------------------------------------- bottom screen
@@ -324,7 +238,6 @@ static void waitRelease(void) {
 
 static void popup(const char* title, const std::string& text) {
 	waitRelease();
-	drawTop();
 	drawBottom();
 	blendRect(BOTTOM, 0, 0, 256, 192, col(0, 0, 0), 150);
 	auto lines = wrap(text, 210, SMALL);
@@ -360,11 +273,18 @@ static void scanProgress(const char* folder, int found) {
 
 static void rescan(void) {
 	libraryScan(scanProgress);
+	sceneForgetIcons();
 	buildTabs();
 	buildList(settings.lastPath);
 }
 
 // ---------------------------------------------------------------- settings
+
+// Makes the whole top text layer see-through again, so the 3D scene shows.
+static void clearTopText(void) {
+	fillRect(TOP, 0, 0, SCREEN_W, SCREEN_H, SEE_THROUGH);
+	gfxFlushRows(TOP, 0, SCREEN_H);
+}
 
 static void restartConsole(void) {
 	// With no program to jump to, the DSi restarts, and Unlaunch opens
@@ -459,6 +379,7 @@ static void settingsMenu(void) {
 			break;
 		case S_RESCAN:
 			rescan();
+			clearTopText();
 			return;
 		case S_EMUS: {
 			std::string text;
@@ -479,6 +400,7 @@ static void settingsMenu(void) {
 			      "Free software (GPL). Uses code from devkitPro's Homebrew Menu.");
 			break;
 		case S_BACK:
+			clearTopText();
 			return;
 		}
 	}
@@ -548,6 +470,7 @@ int main(int argc, char** argv) {
 	pmClearResetJumpTarget();
 
 	gfxInit();
+	sceneInit();
 	keysSetRepeat(20, 5);
 
 	if (!libraryInit()) {
@@ -570,54 +493,66 @@ int main(int argc, char** argv) {
 	tabIdx = settings.lastTab;
 	rescan();
 
-	bool dirty = true;
-	int lastMinute = -1;
+	// Go from the splash picture to the menu: fade to black, uncover the 3D scene,
+	// and let the main loop below fade back in.
+	for (int level = 0; level <= 16; level++) {
+		setFade(level);
+		swiWaitForVBlank();
+	}
+	clearTopText();
+	int fadeLevel = 16;
+
+	bool bottomDirty = true;  // true when the bottom screen needs to be redrawn
 	while (pmMainLoop()) {
 		swiWaitForVBlank();
 		scanKeys();
 		int down = keysDown();
 		int rep = keysDownRepeat();
 
-		if (rep & KEY_UP) { moveSel(-1); dirty = true; }
-		if (rep & KEY_DOWN) { moveSel(1); dirty = true; }
-		if (rep & KEY_LEFT) { moveSel(-ROWS); dirty = true; }
-		if (rep & KEY_RIGHT) { moveSel(ROWS); dirty = true; }
+		if (rep & KEY_UP) { moveSel(-1); bottomDirty = true; }
+		if (rep & KEY_DOWN) { moveSel(1); bottomDirty = true; }
+		if (rep & KEY_LEFT) { moveSel(-ROWS); bottomDirty = true; }
+		if (rep & KEY_RIGHT) { moveSel(ROWS); bottomDirty = true; }
 		if (down & (KEY_L | KEY_R)) {
 			int n = tabs.size();
 			tabIdx = (tabIdx + (down & KEY_R ? 1 : n - 1)) % n;
 			settings.lastTab = tabIdx;
 			buildList();
-			dirty = true;
+			bottomDirty = true;
 		}
 		if ((down & KEY_A) && current()) {
 			std::string err;
 			launchGame(*current(), err);   // only comes back if it failed
 			popup("Couldn't start", err);
-			dirty = true;
+			bottomDirty = true;
 		}
 		if ((down & KEY_X) && current()) {
 			toggleFavorite(*current());
 			if (tabs[tabIdx] == TAB_FAV) buildList();
-			dirty = true;
+			bottomDirty = true;
 		}
 		if (down & KEY_Y) {
 			sortRecentFirst = !sortRecentFirst;
 			buildList();
 			popup("Sorting", sortRecentFirst ? "Recently played games first." : "A to Z.");
-			dirty = true;
+			bottomDirty = true;
 		}
-		if (down & KEY_START) { settingsMenu(); buildList(); dirty = true; }
-		if (down & KEY_TOUCH) { handleTouch(); if (tabs[tabIdx] == TAB_FAV) buildList(); dirty = true; }
+		if (down & KEY_START) { settingsMenu(); buildList(); bottomDirty = true; }
+		if (down & KEY_TOUCH) { handleTouch(); if (tabs[tabIdx] == TAB_FAV) buildList(); bottomDirty = true; }
 
-		time_t now = time(NULL);
-		int minute = localtime(&now)->tm_min;
-		if (minute != lastMinute) { lastMinute = minute; dirty = true; }
+		// top screen: the 3D scene is drawn fresh every frame
+		sceneDraw(visible, sel);
 
-		if (dirty) {
-			drawTop();
+		// bottom screen: only redrawn when something changed
+		if (bottomDirty) {
 			drawBottom();
-			gfxFlush();
-			dirty = false;
+			gfxFlushRows(BOTTOM, 0, SCREEN_H);
+			bottomDirty = false;
+		}
+
+		if (fadeLevel > 0) {
+			fadeLevel = fadeLevel - 1;
+			setFade(fadeLevel);
 		}
 	}
 	saveSettings();

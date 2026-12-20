@@ -1,0 +1,443 @@
+// Zach Jake Menu - the 3D picture on the top screen (the Night Park skin).
+//
+// A night sky, tents, and a Ferris wheel whose gondolas are the game icons.
+// The sizes, positions and colors come from prototype/index.html, so the two
+// can be compared side by side.
+//
+// How numbers work in this file (the DSi has no hardware for decimal math):
+// - Sizes and positions are whole numbers where 4096 means 1 unit.
+//   UNITS(1.5) writes "1.5 units". At the wheel's distance, 1 unit is about
+//   26 pixels on screen.
+// - Angles are whole numbers where 32768 means one full turn.
+//   DEGREES(30) writes "30 degrees".
+// - To multiply two such numbers, use mulf32(a, b).
+#include "scene.h"
+#include <nds.h>
+#include <stdlib.h>
+#include "gfx.h"
+#include "library.h"
+
+#define UNITS(x) floattof32(x)
+#define DEGREES(x) degreesToAngle(x)
+#define FULL_TURN 32768
+
+// ---------------------------------------------------------------- colors
+
+static const u16 SKY_TOP_COLOR = col(10, 10, 46);        // #0a0a2e
+static const u16 SKY_BOTTOM_COLOR = col(122, 42, 122);   // #7a2a7a
+static const u16 STAR_COLOR = col(255, 244, 194);        // #fff4c2
+static const u16 GROUND_COLOR = col(18, 10, 38);         // #120a26
+static const u16 TENT_BODY_COLOR = col(29, 17, 64);      // #1d1140
+static const u16 TENT_ROOF_COLOR = col(43, 24, 89);      // #2b1859
+static const u16 TENT_FLAG_COLOR = col(255, 93, 143);    // #ff5d8f
+static const u16 OUTER_RIM_COLOR = col(143, 123, 255);   // #8f7bff
+static const u16 INNER_RIM_COLOR = col(90, 72, 199);     // #5a48c7
+static const u16 BULB_LIT_COLOR = col(255, 241, 184);    // #fff1b8
+static const u16 BULB_DARK_COLOR = col(179, 84, 30);     // #b3541e
+static const u16 HANGER_COLOR = col(201, 184, 255);      // #c9b8ff
+static const u16 ACCENT_COLOR = col(255, 201, 74);       // #ffc94a
+static const u16 DIM_FRAME_COLOR = col(74, 58, 143);     // #4a3a8f
+static const u16 ICON_BACK_COLOR = col(20, 14, 43);      // #140e2b, shows where an icon is see-through
+
+// ---------------------------------------------------------------- sizes
+
+// The camera sits 10 units back from the middle of the scene and looks straight at it.
+static const int CAMERA_DISTANCE = UNITS(10);
+static const int CAMERA_VIEW_ANGLE = DEGREES(40);
+
+// The Ferris wheel
+static const int WHEEL_CENTER_Y = UNITS(3.15);
+static const int WHEEL_Z = UNITS(-0.6);
+static const int WHEEL_RADIUS = UNITS(3.9);
+static const int WHEEL_SLOTS = 12;
+static const int WHEEL_STEP = FULL_TURN / WHEEL_SLOTS;  // angle between two gondolas (30 degrees)
+static const int RIM_SEGMENTS = 24;                     // each rim is drawn as 24 short straight pieces
+
+// Game tiles (the gondolas)
+static const int TILE_SIZE = UNITS(1.3);       // the colored frame
+static const int TILE_ICON_SIZE = UNITS(1.14); // the game icon on top of the frame
+// Only tiles less than 4 steps from the selected spot can be on screen.
+static const int TILES_EACH_SIDE = 4;
+// With at least this many games in a tab, the list wraps around the wheel
+// (the last games show to the left of the first one), like in the prototype.
+static const int WRAP_MIN_GAMES = 8;
+
+// Stars
+static const int STAR_COUNT = 36;
+
+// ---------------------------------------------------------------- state
+
+struct Star {
+	int x;
+	int y;
+};
+static Star stars[STAR_COUNT];
+
+// The newest icons are kept as 3D textures. Each slot holds one 32x32 picture.
+static const int ICON_SLOT_COUNT = 12;
+struct IconSlot {
+	int texture;      // the 3D texture number
+	int gameNumber;   // which game's icon is in it, or -1 for none
+	u32 lastUsed;     // frame number when it was last drawn
+};
+static IconSlot iconSlots[ICON_SLOT_COUNT];
+static u32 frameNumber = 0;
+static bool iconMadeThisFrame = false;
+
+// ---------------------------------------------------------------- small helpers
+
+// A random position from 0 up to (not including) 'range'.
+static int randomUnits(int range) {
+	return mulf32(rand() % 4096, range);
+}
+
+// The 3D chip stores each position in 16 bits, which only reaches 8 units,
+// and the sky is 30 units wide. So every position is sent at a quarter of its
+// real size, and the camera setup in sceneDraw scales the whole world back up by 4.
+static void vertex(int x, int y, int z) {
+	glVertex3v16(x / 4, y / 4, z / 4);
+}
+
+// Moves the drawing origin, so the shapes that follow are placed relative to (x, y, z).
+static void moveOrigin(int x, int y, int z) {
+	glTranslatef32(x / 4, y / 4, z / 4);
+}
+
+// A flat rectangle with one solid color, centered on (centerX, centerY).
+static void drawQuad(int centerX, int centerY, int z, int width, int height, u16 color) {
+	int left = centerX - width / 2;
+	int right = centerX + width / 2;
+	int bottom = centerY - height / 2;
+	int top = centerY + height / 2;
+	glColor(color);
+	glBegin(GL_QUADS);
+	vertex(left, top, z);
+	vertex(left, bottom, z);
+	vertex(right, bottom, z);
+	vertex(right, top, z);
+	glEnd();
+}
+
+// A single flat triangle.
+static void drawTriangle(int x1, int y1, int x2, int y2, int x3, int y3, int z, u16 color) {
+	glColor(color);
+	glBegin(GL_TRIANGLES);
+	vertex(x1, y1, z);
+	vertex(x2, y2, z);
+	vertex(x3, y3, z);
+	glEnd();
+}
+
+// A ring (circle outline) centered on the drawing origin, made of short straight pieces.
+static void drawRing(int radius, int halfThickness, int z, u16 color) {
+	int inner = radius - halfThickness;
+	int outer = radius + halfThickness;
+	glColor(color);
+	glBegin(GL_QUADS);
+	for (int piece = 0; piece < RIM_SEGMENTS; piece++) {
+		int angleA = piece * FULL_TURN / RIM_SEGMENTS;
+		int angleB = (piece + 1) * FULL_TURN / RIM_SEGMENTS;
+		int sinA = sinLerp(angleA);
+		int cosA = cosLerp(angleA);
+		int sinB = sinLerp(angleB);
+		int cosB = cosLerp(angleB);
+		vertex(mulf32(inner, sinA), mulf32(inner, cosA), z);
+		vertex(mulf32(outer, sinA), mulf32(outer, cosA), z);
+		vertex(mulf32(outer, sinB), mulf32(outer, cosB), z);
+		vertex(mulf32(inner, sinB), mulf32(inner, cosB), z);
+	}
+	glEnd();
+}
+
+// ---------------------------------------------------------------- setup
+
+void sceneInit(void) {
+	glInit();
+	glEnable(GL_TEXTURE_2D);
+	glEnable(GL_BLEND);
+	glViewport(0, 0, SCREEN_W - 1, SCREEN_H - 1);
+	// What the screen shows where nothing is drawn: solid black, as far away as possible.
+	glClearColor(0, 0, 0, 31);
+	glClearPolyID(63);
+	glClearDepth(GL_MAX_DEPTH);
+
+	// Scatter the stars over the sky. They sit 7 units behind the middle of the scene.
+	for (int i = 0; i < STAR_COUNT; i++) {
+		stars[i].x = randomUnits(UNITS(16)) - UNITS(8);
+		stars[i].y = randomUnits(UNITS(6)) - UNITS(0.5);
+	}
+
+	// Reserve video memory for the icon textures. They get their pictures later.
+	for (int i = 0; i < ICON_SLOT_COUNT; i++) {
+		glGenTextures(1, &iconSlots[i].texture);
+		glBindTexture(0, iconSlots[i].texture);
+		glTexImage2D(0, 0, GL_RGBA, TEXTURE_SIZE_32, TEXTURE_SIZE_32, 0, TEXGEN_OFF, NULL);
+		iconSlots[i].gameNumber = -1;
+		iconSlots[i].lastUsed = 0;
+	}
+	glBindTexture(0, 0);
+}
+
+void sceneForgetIcons(void) {
+	for (int i = 0; i < ICON_SLOT_COUNT; i++) {
+		iconSlots[i].gameNumber = -1;
+	}
+}
+
+// ---------------------------------------------------------------- icon textures
+
+// Returns the 3D texture that holds this game's icon, making it first if needed.
+// Returns 0 if the icon is not ready yet. Only one new icon is made per frame,
+// because reading an icon from the SD card is slow and would make the animation stutter.
+static int iconTextureFor(int gameNumber) {
+	// Step 1: is the icon already in a slot?
+	for (int i = 0; i < ICON_SLOT_COUNT; i++) {
+		if (iconSlots[i].gameNumber == gameNumber) {
+			iconSlots[i].lastUsed = frameNumber;
+			return iconSlots[i].texture;
+		}
+	}
+	if (iconMadeThisFrame) {
+		return 0;
+	}
+
+	// Step 2: pick the slot that has gone unused the longest.
+	int oldest = 0;
+	for (int i = 1; i < ICON_SLOT_COUNT; i++) {
+		if (iconSlots[i].lastUsed < iconSlots[oldest].lastUsed) {
+			oldest = i;
+		}
+	}
+
+	// Step 3: paint the icon on the 32x32 scratch canvas, over a dark square.
+	fillRect(ICON, 0, 0, ICON_SIZE, ICON_SIZE, ICON_BACK_COLOR);
+	drawGameArt(ICON, 0, 0, games[gameNumber], 1);
+
+	// Step 4: copy the canvas into the slot's texture.
+	glBindTexture(0, iconSlots[oldest].texture);
+	glTexImage2D(0, 0, GL_RGBA, TEXTURE_SIZE_32, TEXTURE_SIZE_32, 0, TEXGEN_OFF, gfxBuffer(ICON));
+	glBindTexture(0, 0);
+
+	iconSlots[oldest].gameNumber = gameNumber;
+	iconSlots[oldest].lastUsed = frameNumber;
+	iconMadeThisFrame = true;
+	return iconSlots[oldest].texture;
+}
+
+// ---------------------------------------------------------------- scenery
+
+static void drawSky(void) {
+	// One big rectangle far in the back. Its top corners are dark navy and its
+	// bottom corners are purple, and the 3D chip blends the colors in between.
+	int halfWidth = UNITS(15);
+	int halfHeight = UNITS(10);
+	int z = UNITS(-8);
+	glBegin(GL_QUADS);
+	glColor(SKY_TOP_COLOR);
+	vertex(-halfWidth, halfHeight, z);
+	glColor(SKY_BOTTOM_COLOR);
+	vertex(-halfWidth, -halfHeight, z);
+	vertex(halfWidth, -halfHeight, z);
+	glColor(SKY_TOP_COLOR);
+	vertex(halfWidth, halfHeight, z);
+	glEnd();
+}
+
+static void drawStars(void) {
+	for (int i = 0; i < STAR_COUNT; i++) {
+		drawQuad(stars[i].x, stars[i].y, UNITS(-7), UNITS(0.09), UNITS(0.09), STAR_COLOR);
+	}
+}
+
+static void drawGroundAndTents(void) {
+	drawQuad(0, UNITS(-4.6), UNITS(-6), UNITS(30), UNITS(3), GROUND_COLOR);
+
+	static const int tentPlaces[4] = {UNITS(-6.5), UNITS(-3.6), UNITS(4.0), UNITS(6.8)};
+	int z = UNITS(-5.9);
+	for (int t = 0; t < 4; t++) {
+		int tentX = tentPlaces[t];
+		// the box
+		drawQuad(tentX, UNITS(-2.7), z, UNITS(1.8), UNITS(1.0), TENT_BODY_COLOR);
+		// the roof
+		drawTriangle(tentX - UNITS(1.2), UNITS(-2.2), tentX + UNITS(1.2), UNITS(-2.2), tentX, UNITS(-0.9), z, TENT_ROOF_COLOR);
+		// the little flag on top
+		drawTriangle(tentX, UNITS(-0.9), tentX, UNITS(-0.5), tentX + UNITS(0.35), UNITS(-0.7), z, TENT_FLAG_COLOR);
+	}
+}
+
+// The wheel: two rims, 12 spokes, a hub and 24 light bulbs.
+// 'turnAngle' is how far the whole wheel is turned.
+static void drawWheel(int turnAngle) {
+	glPushMatrix();
+	moveOrigin(0, WHEEL_CENTER_Y, WHEEL_Z);
+	glRotateZi(turnAngle);
+
+	// The parts sit at slightly different depths so the 3D chip always
+	// knows which one is in front: spokes, then rims, then hub, then bulbs.
+	int spokeZ = UNITS(-0.05);
+	int rimZ = 0;
+	int hubZ = UNITS(0.05);
+	int bulbZ = UNITS(0.1);
+
+	drawRing(WHEEL_RADIUS, UNITS(0.07), rimZ, OUTER_RIM_COLOR);
+	drawRing(mulf32(WHEEL_RADIUS, UNITS(0.55)), UNITS(0.05), rimZ, INNER_RIM_COLOR);
+
+	// spokes: thin bars from the center to the rim, one per gondola slot
+	for (int slot = 0; slot < WHEEL_SLOTS; slot++) {
+		glPushMatrix();
+		glRotateZi(slot * WHEEL_STEP);
+		drawQuad(0, -WHEEL_RADIUS / 2, spokeZ, UNITS(0.06), WHEEL_RADIUS, INNER_RIM_COLOR);
+		glPopMatrix(1);
+	}
+
+	// hub: an 8-sided disc made of 8 triangles
+	int hubRadius = UNITS(0.35);
+	for (int side = 0; side < 8; side++) {
+		int angleA = side * FULL_TURN / 8;
+		int angleB = (side + 1) * FULL_TURN / 8;
+		drawTriangle(0, 0,
+		             mulf32(hubRadius, cosLerp(angleA)), mulf32(hubRadius, sinLerp(angleA)),
+		             mulf32(hubRadius, cosLerp(angleB)), mulf32(hubRadius, sinLerp(angleB)),
+		             hubZ, ACCENT_COLOR);
+	}
+
+	// bulbs: two per slot, sitting on the outer rim. Every other bulb is lit.
+	for (int bulb = 0; bulb < WHEEL_SLOTS * 2; bulb++) {
+		int angle = bulb * WHEEL_STEP / 2;
+		int x = mulf32(WHEEL_RADIUS, sinLerp(angle));
+		int y = -mulf32(WHEEL_RADIUS, cosLerp(angle));
+		u16 color = BULB_DARK_COLOR;
+		if (bulb % 2 == 0) {
+			color = BULB_LIT_COLOR;
+		}
+		drawQuad(x, y, bulbZ, UNITS(0.16), UNITS(0.16), color);
+	}
+
+	glPopMatrix(1);
+}
+
+// ---------------------------------------------------------------- game tiles
+
+// One gondola: a hanger bar, a colored frame, and the game icon.
+// 'size' is 4096 for normal size. 'brightness' is 0 (black) to 31 (full).
+static void drawTile(int x, int y, int z, int size, int iconTexture, u16 frameColor, int brightness) {
+	glPushMatrix();
+	moveOrigin(x, y, z);
+	glScalef32(size, size, UNITS(1));
+
+	// the bar the gondola hangs from, just behind the frame
+	drawQuad(0, TILE_SIZE / 2 + UNITS(0.25), UNITS(-0.1), UNITS(0.08), UNITS(0.5), HANGER_COLOR);
+	// the frame, just behind the icon
+	drawQuad(0, 0, UNITS(-0.05), TILE_SIZE, TILE_SIZE, frameColor);
+
+	// the icon, with the picture stretched over the rectangle.
+	// If the picture is not ready yet, draw a plain dark square for now.
+	int half = TILE_ICON_SIZE / 2;
+	if (iconTexture == 0) {
+		drawQuad(0, 0, 0, TILE_ICON_SIZE, TILE_ICON_SIZE, ICON_BACK_COLOR);
+	} else {
+		glBindTexture(0, iconTexture);
+		glColor(RGB15(brightness, brightness, brightness));
+		glBegin(GL_QUADS);
+		glTexCoord2t16(inttot16(0), inttot16(0));
+		vertex(-half, half, 0);
+		glTexCoord2t16(inttot16(0), inttot16(ICON_SIZE));
+		vertex(-half, -half, 0);
+		glTexCoord2t16(inttot16(ICON_SIZE), inttot16(ICON_SIZE));
+		vertex(half, -half, 0);
+		glTexCoord2t16(inttot16(ICON_SIZE), inttot16(0));
+		vertex(half, half, 0);
+		glEnd();
+		glBindTexture(0, 0);
+	}
+
+	glPopMatrix(1);
+}
+
+// Places every tile that can be on screen around the wheel.
+// 'carouselPos' is the list position at the bottom of the wheel (4096 per game).
+static void drawTiles(const std::vector<int>& visibleGames, int carouselPos) {
+	int gameCount = visibleGames.size();
+	if (gameCount == 0) {
+		return;
+	}
+	// the whole-number list position nearest to carouselPos
+	int nearest = (carouselPos + UNITS(0.5)) >> 12;
+
+	for (int step = -TILES_EACH_SIDE; step <= TILES_EACH_SIDE; step++) {
+		// Step 1: which game sits at this spot?
+		int index = nearest + step;
+		if (gameCount >= WRAP_MIN_GAMES) {
+			// wrap around: one past the last game is the first game again
+			index = index % gameCount;
+			if (index < 0) {
+				index = index + gameCount;
+			}
+		} else if (index < 0 || index >= gameCount) {
+			continue;
+		}
+
+		// Step 2: how far is it from the selected spot? 0 = right at it.
+		int offset = ((nearest + step) << 12) - carouselPos;
+		int distance = abs(offset);
+		if (distance >= UNITS(TILES_EACH_SIDE)) {
+			continue;
+		}
+		// closeness: 1 at the selected spot, 0 one step away or more
+		int closeness = UNITS(1) - distance;
+		if (closeness < 0) {
+			closeness = 0;
+		}
+
+		// Step 3: its place on the wheel. Angle 0 is the bottom, where the selected gondola sits.
+		int angle = mulf32(offset, WHEEL_STEP);
+		int x = mulf32(WHEEL_RADIUS, sinLerp(angle));
+		int y = WHEEL_CENTER_Y - mulf32(WHEEL_RADIUS, cosLerp(angle));
+		// the selected one comes 1 unit toward the camera and grows by 70 percent
+		int z = closeness;
+		int size = UNITS(1) + mulf32(closeness, UNITS(0.7));
+
+		// Step 4: far tiles are darker, and the selected frame uses the accent color.
+		int brightness = 16 + ((closeness * 15) >> 12);
+		u16 frameColor = DIM_FRAME_COLOR;
+		if (closeness > UNITS(0.5)) {
+			frameColor = ACCENT_COLOR;
+		}
+
+		drawTile(x, y, z, size, iconTextureFor(visibleGames[index]), frameColor, brightness);
+	}
+}
+
+// ---------------------------------------------------------------- one frame
+
+void sceneDraw(const std::vector<int>& visibleGames, int selectedIndex) {
+	frameNumber = frameNumber + 1;
+	iconMadeThisFrame = false;
+
+	// Step 1: the camera. A lens with a 40 degree view angle...
+	glMatrixMode(GL_PROJECTION);
+	glLoadIdentity();
+	gluPerspectivef32(CAMERA_VIEW_ANGLE, floattof32(256.0 / 192.0), UNITS(1), UNITS(24));
+	// ...standing 10 units back. The scale by 4 undoes the quarter-size
+	// positions that vertex() and moveOrigin() send.
+	glMatrixMode(GL_MODELVIEW);
+	glLoadIdentity();
+	glTranslatef32(0, 0, -CAMERA_DISTANCE);
+	glScalef32(inttof32(4), inttof32(4), inttof32(4));
+
+	// Step 2: solid shapes. Nothing see-through, and both sides of every shape are drawn.
+	glPolyFmt(POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(0));
+	glBindTexture(0, 0);
+
+	int carouselPos = selectedIndex << 12;
+
+	drawSky();
+	drawStars();
+	drawGroundAndTents();
+	// the wheel turns by one slot for every game the list moves
+	drawWheel(-mulf32(carouselPos, WHEEL_STEP));
+	drawTiles(visibleGames, carouselPos);
+
+	// Step 3: hand the finished frame to the 3D chip. It shows up at the next screen refresh.
+	glFlush(0);
+}

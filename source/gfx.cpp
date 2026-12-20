@@ -1,50 +1,87 @@
-// Zach Jake Menu - simple software drawing on both DS screens.
+// Zach Jake Menu - screen setup and 2D drawing.
 #include "gfx.h"
 #include <string.h>
 #include "font_data.h"
 
-static u16 backBuf[2][SCREEN_W * SCREEN_H] ALIGN(32);
-static u16* vram[2];
+// Each canvas is a block of 16-bit pixels in normal memory.
+struct CanvasInfo {
+	u16* pixels;
+	int width;
+	int height;
+};
 
+static u16 topPixels[SCREEN_W * SCREEN_H] ALIGN(32);
+static u16 bottomPixels[SCREEN_W * SCREEN_H] ALIGN(32);
+static u16 iconPixels[ICON_SIZE * ICON_SIZE] ALIGN(32);
+
+static const CanvasInfo canvases[3] = {
+	{topPixels, SCREEN_W, SCREEN_H},
+	{bottomPixels, SCREEN_W, SCREEN_H},
+	{iconPixels, ICON_SIZE, ICON_SIZE},
+};
+
+// Where the TOP and BOTTOM canvases get copied to (video memory).
+static u16* screenMemory[2];
+
+// Video memory plan:
+//   bank A  top screen text layer (16-bit picture)
+//   bank B  3D textures (game icons, glow)
+//   bank C  bottom screen picture
+//   bank F  colors for 3D textures that use a palette
 void gfxInit(void) {
-	// Top screen: main engine, 16-bit bitmap in VRAM A
-	videoSetMode(MODE_5_2D);
+	// Top screen: layer 0 is the 3D scene, layer 3 is the text drawn over it.
+	videoSetMode(MODE_5_3D);
 	vramSetBankA(VRAM_A_MAIN_BG);
-	int bgTop = bgInit(3, BgType_Bmp16, BgSize_B16_256x256, 0, 0);
-	vram[TOP] = bgGetGfxPtr(bgTop);
+	int textLayer = bgInit(3, BgType_Bmp16, BgSize_B16_256x256, 0, 0);
+	bgSetPriority(textLayer, 0);  // 0 = in front
+	bgSetPriority(0, 1);          // the 3D scene sits behind the text
+	screenMemory[TOP] = bgGetGfxPtr(textLayer);
+	vramSetBankB(VRAM_B_TEXTURE);
+	vramSetBankF(VRAM_F_TEX_PALETTE);
 
-	// Bottom screen: sub engine, 16-bit bitmap in VRAM C
+	// Bottom screen: one 16-bit picture.
 	videoSetModeSub(MODE_5_2D);
 	vramSetBankC(VRAM_C_SUB_BG);
-	int bgBot = bgInitSub(3, BgType_Bmp16, BgSize_B16_256x256, 0, 0);
-	vram[BOTTOM] = bgGetGfxPtr(bgBot);
+	int bottomLayer = bgInitSub(3, BgType_Bmp16, BgSize_B16_256x256, 0, 0);
+	screenMemory[BOTTOM] = bgGetGfxPtr(bottomLayer);
 
 	lcdMainOnTop();
-	memset(backBuf, 0, sizeof(backBuf));
+	memset(topPixels, 0, sizeof(topPixels));
+	memset(bottomPixels, 0, sizeof(bottomPixels));
 	gfxFlush();
 }
 
-u16* gfxBuffer(Screen s) { return backBuf[s]; }
+u16* gfxBuffer(Canvas c) { return canvases[c].pixels; }
 
-void gfxFlush(void) {
-	DC_FlushRange(backBuf, sizeof(backBuf));
-	for (int s = 0; s < 2; s++)
-		dmaCopyWords(3, backBuf[s], vram[s], SCREEN_W * SCREEN_H * 2);
+void gfxFlushRows(Canvas c, int firstRow, int rowCount) {
+	u16* from = canvases[c].pixels + firstRow * SCREEN_W;
+	u16* to = screenMemory[c] + firstRow * SCREEN_W;
+	int bytes = rowCount * SCREEN_W * 2;
+	DC_FlushRange(from, bytes);
+	dmaCopyWords(3, from, to, bytes);
 }
 
-static inline bool clip(int& x, int& y, int& w, int& h) {
+void gfxFlush(void) {
+	gfxFlushRows(TOP, 0, SCREEN_H);
+	gfxFlushRows(BOTTOM, 0, SCREEN_H);
+}
+
+// Cuts a rectangle down to the part that is inside the canvas.
+// Returns false if nothing is left.
+static inline bool clip(Canvas c, int& x, int& y, int& w, int& h) {
 	if (x < 0) { w += x; x = 0; }
 	if (y < 0) { h += y; y = 0; }
-	if (x + w > SCREEN_W) w = SCREEN_W - x;
-	if (y + h > SCREEN_H) h = SCREEN_H - y;
+	if (x + w > canvases[c].width) w = canvases[c].width - x;
+	if (y + h > canvases[c].height) h = canvases[c].height - y;
 	return w > 0 && h > 0;
 }
 
-void fillRect(Screen s, int x, int y, int w, int h, u16 color) {
-	if (!clip(x, y, w, h)) return;
-	u16* b = backBuf[s];
+void fillRect(Canvas s, int x, int y, int w, int h, u16 color) {
+	if (!clip(s, x, y, w, h)) return;
+	u16* b = canvases[s].pixels;
+	int stride = canvases[s].width;
 	for (int j = 0; j < h; j++) {
-		u16* row = b + (y + j) * SCREEN_W + x;
+		u16* row = b + (y + j) * stride + x;
 		for (int i = 0; i < w; i++) row[i] = color;
 	}
 }
@@ -60,16 +97,17 @@ u16 mixColor(u16 a, u16 b, int t) {
 	return RGB15(r, g, bl) | BIT(15);
 }
 
-void blendRect(Screen s, int x, int y, int w, int h, u16 color, int alpha) {
-	if (!clip(x, y, w, h)) return;
-	u16* b = backBuf[s];
+void blendRect(Canvas s, int x, int y, int w, int h, u16 color, int alpha) {
+	if (!clip(s, x, y, w, h)) return;
+	u16* b = canvases[s].pixels;
+	int stride = canvases[s].width;
 	for (int j = 0; j < h; j++) {
-		u16* row = b + (y + j) * SCREEN_W + x;
+		u16* row = b + (y + j) * stride + x;
 		for (int i = 0; i < w; i++) row[i] = mixColor(row[i], color, alpha);
 	}
 }
 
-void fillRoundRect(Screen s, int x, int y, int w, int h, int r, u16 color) {
+void fillRoundRect(Canvas s, int x, int y, int w, int h, int r, u16 color) {
 	if (r * 2 > h) r = h / 2;
 	if (r * 2 > w) r = w / 2;
 	for (int j = 0; j < h; j++) {
@@ -91,19 +129,20 @@ void fillRoundRect(Screen s, int x, int y, int w, int h, int r, u16 color) {
 
 // Vertical gradient with ordered dithering, so there are no visible stripes
 // even though the DS only has 32 shades per colour channel.
-void gradientV(Screen s, int x, int y, int w, int h, u16 top, u16 bottom) {
+void gradientV(Canvas s, int x, int y, int w, int h, u16 top, u16 bottom) {
 	static const int bayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
 	int y0 = y, h0 = h;
-	if (!clip(x, y, w, h)) return;
+	if (!clip(s, x, y, w, h)) return;
 	int tc[3] = {top & 31, (top >> 5) & 31, (top >> 10) & 31};
 	int bc[3] = {bottom & 31, (bottom >> 5) & 31, (bottom >> 10) & 31};
-	u16* b = backBuf[s];
+	u16* b = canvases[s].pixels;
+	int stride = canvases[s].width;
 	for (int j = 0; j < h; j++) {
 		int py = y + j;
 		int t = h0 > 1 ? ((py - y0) * 256) / (h0 - 1) : 0;
 		int v[3];  // channel value in 1/16 steps
 		for (int c = 0; c < 3; c++) v[c] = tc[c] * 16 + ((bc[c] - tc[c]) * 16 * t) / 256;
-		u16* row = b + py * SCREEN_W;
+		u16* row = b + py * stride;
 		for (int i = 0; i < w; i++) {
 			int px = x + i;
 			int th = bayer[py & 3][px & 3];
@@ -143,31 +182,37 @@ int textWidth(const char* str, FontSize f) {
 	return w;
 }
 
-static int drawChar(Screen s, int x, int y, char c, FontSize f, u16 color) {
+static int drawChar(Canvas s, int x, int y, char c, FontSize f, u16 color) {
 	if (c < 32 || c > 126) c = '?';
 	const FontInfo& fi = fonts[f];
 	int idx = c - 32;
 	int w = fi.w[idx];
-	int stride = (w + 3) / 4;
+	int glyphStride = (w + 3) / 4;  // bytes per row of this letter (4 pixels per byte)
 	const unsigned char* p = fi.px + fi.off[idx];
-	u16* b = backBuf[s];
+	u16* b = canvases[s].pixels;
+	int canvasWidth = canvases[s].width;
+	int canvasHeight = canvases[s].height;
 	static const int alpha[4] = {0, 96, 180, 256};
 	for (int j = 0; j < fi.height; j++) {
 		int py = y + j;
-		if (py < 0 || py >= SCREEN_H) continue;
+		if (py < 0 || py >= canvasHeight) continue;
 		for (int i = 0; i < w; i++) {
-			int v = (p[j * stride + i / 4] >> ((i & 3) * 2)) & 3;
+			int v = (p[j * glyphStride + i / 4] >> ((i & 3) * 2)) & 3;
 			if (!v) continue;
 			int px = x + i;
-			if (px < 0 || px >= SCREEN_W) continue;
-			u16& dst = b[py * SCREEN_W + px];
-			dst = mixColor(dst, color, alpha[v]);
+			if (px < 0 || px >= canvasWidth) continue;
+			u16& dst = b[py * canvasWidth + px];
+			// A see-through pixel has no color of its own to mix with,
+			// so mix with the dark color the 3D scene shows behind text.
+			u16 under = dst;
+			if (!(under & BIT(15))) under = TEXT_BACKDROP;
+			dst = mixColor(under, color, alpha[v]);
 		}
 	}
 	return w;
 }
 
-int drawText(Screen s, int x, int y, const char* str, FontSize f, u16 color, int maxW) {
+int drawText(Canvas s, int x, int y, const char* str, FontSize f, u16 color, int maxW) {
 	int full = textWidth(str, f);
 	if (maxW <= 0 || full <= maxW) {
 		int cx = x;
@@ -185,33 +230,51 @@ int drawText(Screen s, int x, int y, const char* str, FontSize f, u16 color, int
 	return cx - x;
 }
 
-void drawTextCentered(Screen s, int cx, int y, const char* str, FontSize f, u16 color) {
+void drawTextCentered(Canvas s, int cx, int y, const char* str, FontSize f, u16 color) {
 	drawText(s, cx - textWidth(str, f) / 2, y, str, f, color);
 }
 
-// ---------- icons ----------
+// ---------- game pictures ----------
 
-void drawNdsIcon(Screen s, int x, int y, const u8* tiles, const u16* pal, int scale) {
-	u16* b = backBuf[s];
+// Draws a 32x32 DS banner icon (4-bit tiles + 16 color palette), scaled by 'scale'.
+static void drawNdsIcon(Canvas s, int x, int y, const u8* tiles, const u16* pal, int scale) {
+	u16* b = canvases[s].pixels;
+	int canvasWidth = canvases[s].width;
+	int canvasHeight = canvases[s].height;
 	for (int py = 0; py < 32; py++) {
 		for (int px = 0; px < 32; px++) {
 			int tile = (py / 8) * 4 + (px / 8);
 			int inTile = (py % 8) * 8 + (px % 8);
 			u8 byte = tiles[tile * 32 + inTile / 2];
 			int idx = (inTile & 1) ? (byte >> 4) : (byte & 15);
-			if (idx == 0) continue;  // colour 0 is see-through
-			u16 c = pal[idx] | BIT(15);
+			if (idx == 0) continue;  // color 0 is see-through
+			u16 color = pal[idx] | BIT(15);
 			for (int sy = 0; sy < scale; sy++) {
 				int dy = y + py * scale + sy;
-				if (dy < 0 || dy >= SCREEN_H) continue;
+				if (dy < 0 || dy >= canvasHeight) continue;
 				for (int sx = 0; sx < scale; sx++) {
 					int dx = x + px * scale + sx;
-					if (dx < 0 || dx >= SCREEN_W) continue;
-					b[dy * SCREEN_W + dx] = c;
+					if (dx < 0 || dx >= canvasWidth) continue;
+					b[dy * canvasWidth + dx] = color;
 				}
 			}
 		}
 	}
+}
+
+// Badge used for games without a DS icon (GBA, SNES, ...)
+static void drawBadge(Canvas s, int x, int y, int size, int sys) {
+	const SystemInfo& si = systemInfo(sys);
+	fillRoundRect(s, x, y, size, size, size / 5, si.color);
+	blendRect(s, x + 2, y + size / 2, size - 4, size / 2 - 2, col(0, 0, 0), 50);
+	FontSize f = size >= 48 ? BIG : SMALL;
+	drawTextCentered(s, x + size / 2, y + (size - fontHeight(f)) / 2, si.tab, f, col(255, 255, 255));
+}
+
+void drawGameArt(Canvas s, int x, int y, Game& g, int scale) {
+	loadGameInfo(g);
+	if (g.hasIcon) drawNdsIcon(s, x, y, g.iconTiles, g.iconPal, scale);
+	else drawBadge(s, x, y, 32 * scale, g.system);
 }
 
 void setFade(int level) {
