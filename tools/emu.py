@@ -1,0 +1,92 @@
+# Small helper for testing the menu in melonDS without touching the real desktop.
+# It presses buttons, taps the touch screen and takes screenshots on a hidden display.
+#
+# Start the hidden display and the emulator first (two terminals, or add & to each):
+#   Xvfb :99 -screen 0 800x900x24 -ac -nolisten tcp
+#   env -u WAYLAND_DISPLAY DISPLAY=:99 flatpak run --socket=x11 --nosocket=wayland \
+#       --env=QT_QPA_PLATFORM=xcb net.kuribo64.melonDS "$PWD/zachjake.nds"
+#
+# Then:
+#   python3 tools/emu.py tap 128 96      tap the touch screen at DS pixel 128,96 (do this
+#                                        once first: it also puts the mouse over the window,
+#                                        which is what makes key presses reach melonDS)
+#   python3 tools/emu.py key Down        tap a key (X key name: Down, Return, x, z, ...)
+#   python3 tools/emu.py shot out.png    save a 256x384 picture of the two DS screens
+#   python3 tools/emu.py win             print the melonDS window position and size
+import ctypes, subprocess, sys, time
+
+x11 = ctypes.CDLL("libX11.so.6")
+xtst = ctypes.CDLL("libXtst.so.6")
+x11.XOpenDisplay.restype = ctypes.c_void_p
+x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+x11.XDefaultRootWindow.restype = ctypes.c_ulong
+x11.XStringToKeysym.restype = ctypes.c_ulong
+x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+x11.XFlush.argtypes = [ctypes.c_void_p]
+xtst.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+xtst.XTestFakeMotionEvent.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_ulong]
+xtst.XTestFakeButtonEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+
+display = x11.XOpenDisplay(b":99")
+
+
+class Attributes(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_int), ("y", ctypes.c_int), ("width", ctypes.c_int), ("height", ctypes.c_int),
+                ("border_width", ctypes.c_int), ("depth", ctypes.c_int), ("visual", ctypes.c_void_p),
+                ("root", ctypes.c_ulong), ("c_class", ctypes.c_int), ("bit_gravity", ctypes.c_int),
+                ("win_gravity", ctypes.c_int), ("backing_store", ctypes.c_int), ("backing_planes", ctypes.c_ulong),
+                ("backing_pixel", ctypes.c_ulong), ("save_under", ctypes.c_int), ("colormap", ctypes.c_ulong),
+                ("map_installed", ctypes.c_int), ("map_state", ctypes.c_int), ("all_event_masks", ctypes.c_long),
+                ("your_event_mask", ctypes.c_long), ("do_not_propagate_mask", ctypes.c_long),
+                ("override_redirect", ctypes.c_int), ("screen", ctypes.c_void_p)]
+
+
+def find_window():
+    # With no window manager, the melonDS window is the biggest mapped child of the root.
+    root = x11.XDefaultRootWindow(display)
+    root_ret = ctypes.c_ulong()
+    parent_ret = ctypes.c_ulong()
+    children = ctypes.POINTER(ctypes.c_ulong)()
+    count = ctypes.c_uint()
+    x11.XQueryTree(ctypes.c_void_p(display), ctypes.c_ulong(root), ctypes.byref(root_ret), ctypes.byref(parent_ret),
+                   ctypes.byref(children), ctypes.byref(count))
+    best = None
+    for i in range(count.value):
+        attrs = Attributes()
+        x11.XGetWindowAttributes(ctypes.c_void_p(display), ctypes.c_ulong(children[i]), ctypes.byref(attrs))
+        if attrs.map_state != 2:
+            continue
+        if best is None or attrs.width * attrs.height > best[2] * best[3]:
+            best = (attrs.x, attrs.y, attrs.width, attrs.height)
+    return best
+
+
+def screens_box():
+    # The two DS screens are stacked at the bottom of the window, under the menu bar.
+    x, y, width, height = find_window()
+    return x, y + height - 384, 256, 384
+
+
+command = sys.argv[1]
+if command == "win":
+    print(find_window())
+elif command == "shot":
+    x, y, width, height = screens_box()
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "x11grab", "-video_size", "%dx%d" % (width, height),
+                    "-i", ":99+%d,%d" % (x, y), "-frames:v", "1", sys.argv[2]], check=True)
+elif command == "key":
+    keycode = x11.XKeysymToKeycode(display, x11.XStringToKeysym(sys.argv[2].encode()))
+    hold = float(sys.argv[3]) if len(sys.argv) > 3 else 0.08
+    xtst.XTestFakeKeyEvent(display, keycode, 1, 0)
+    x11.XFlush(display)
+    time.sleep(hold)
+    xtst.XTestFakeKeyEvent(display, keycode, 0, 0)
+    x11.XFlush(display)
+elif command == "tap":
+    x, y, width, height = screens_box()
+    xtst.XTestFakeMotionEvent(display, 0, x + int(sys.argv[2]), y + 192 + int(sys.argv[3]), 0)
+    xtst.XTestFakeButtonEvent(display, 1, 1, 0)
+    x11.XFlush(display)
+    time.sleep(0.12)
+    xtst.XTestFakeButtonEvent(display, 1, 0, 0)
+    x11.XFlush(display)
