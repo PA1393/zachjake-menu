@@ -1,6 +1,6 @@
 // Zach Jake Menu - the 3D picture on the top screen (the Night Park skin).
 //
-// A night sky, tents, and a Ferris wheel whose gondolas are the game icons.
+// A night sky, tents, fireworks, and a Ferris wheel whose gondolas are the game icons.
 // The sizes, positions and colors come from prototype/index.html, so the two
 // can be compared side by side.
 //
@@ -11,6 +11,7 @@
 // - Angles are whole numbers where 32768 means one full turn.
 //   DEGREES(30) writes "30 degrees".
 // - To multiply two such numbers, use mulf32(a, b).
+// - Time is counted in frames. There are 60 frames in a second.
 #include "scene.h"
 #include <nds.h>
 #include <stdlib.h>
@@ -20,6 +21,11 @@
 #define UNITS(x) floattof32(x)
 #define DEGREES(x) degreesToAngle(x)
 #define FULL_TURN 32768
+// An angle written in radians, the way the prototype writes its small swings.
+#define RADIANS(x) ((int)((x) * FULL_TURN / (2 * 3.14159265)))
+// The prototype writes its wobbles as sin(time * speed), with speed in radians
+// per second. This turns that speed into "angle added per frame".
+#define ANGLE_PER_FRAME(speed) ((int)((speed) * FULL_TURN / (2 * 3.14159265) / 60 + 0.5))
 
 // ---------------------------------------------------------------- colors
 
@@ -38,6 +44,12 @@ static const u16 HANGER_COLOR = col(201, 184, 255);      // #c9b8ff
 static const u16 ACCENT_COLOR = col(255, 201, 74);       // #ffc94a
 static const u16 DIM_FRAME_COLOR = col(74, 58, 143);     // #4a3a8f
 static const u16 ICON_BACK_COLOR = col(20, 14, 43);      // #140e2b, shows where an icon is see-through
+static const u16 FIREWORK_COLORS[4] = {
+	col(255, 93, 143),   // pink   #ff5d8f
+	col(255, 201, 74),   // yellow #ffc94a
+	col(110, 231, 255),  // cyan   #6ee7ff
+	col(182, 255, 110),  // green  #b6ff6e
+};
 
 // ---------------------------------------------------------------- sizes
 
@@ -62,26 +74,66 @@ static const int TILES_EACH_SIDE = 4;
 // (the last games show to the left of the first one), like in the prototype.
 static const int WRAP_MIN_GAMES = 8;
 
-// Stars
+// Each frame the wheel closes 14 percent of the distance left to the selected
+// game (0.139 = 1 - exp(-9 / 60), the prototype's glide at 60 frames a second).
+static const int GLIDE_PER_FRAME = UNITS(0.139);
+
+// Stars and fireworks
 static const int STAR_COUNT = 36;
+static const int SPARK_COUNT = 28;       // enough for two bursts at once
+static const int SPARKS_PER_BURST = 14;
+
+// The glow picture is 64x64 pixels. The 3D chip cannot smooth a stretched
+// picture, so a bigger one keeps the glow from looking blocky.
+static const int GLOW_TEXTURE_SIZE = 64;
+
+// See-through shapes need their own ID numbers, or the 3D chip will not blend
+// one over another.
+static const int GLOW_POLYGON_ID = 1;
 
 // ---------------------------------------------------------------- state
+
+// The list position that sits at the bottom of the wheel, 4096 per game.
+// It glides toward the selected game instead of jumping.
+static int carouselPos = 0;
+// How fast carouselPos is moving, in games per second (4096 = 1 game per second).
+static int carouselSpeed = 0;
+// Frames since the menu started. Every animation is worked out from this.
+static u32 clockFrames = 0;
 
 struct Star {
 	int x;
 	int y;
+	int blinkPhase;   // a random angle, so the stars do not all blink together
 };
 static Star stars[STAR_COUNT];
+
+struct Spark {
+	int x;
+	int y;
+	int speedX;       // units per second
+	int speedY;
+	int life;         // 4096 = just born, 0 or less = not in use
+	u16 color;
+};
+static Spark sparks[SPARK_COUNT];
+static u32 nextFireworkFrame = 90;   // the first burst comes after 1.5 seconds
+
+static int glowTexture;
+// Where the glow goes this frame. drawTiles fills these in.
+static int glowX;
+static int glowY;
+static int glowZ;
+static int glowStrength;   // 0 = no glow, 4096 = full
 
 // The newest icons are kept as 3D textures. Each slot holds one 32x32 picture.
 static const int ICON_SLOT_COUNT = 12;
 struct IconSlot {
 	int texture;      // the 3D texture number
 	int gameNumber;   // which game's icon is in it, or -1 for none
-	u32 lastUsed;     // frame number when it was last drawn
+	u32 lastUsed;     // value of clockFrames when it was last drawn
 };
 static IconSlot iconSlots[ICON_SLOT_COUNT];
-static u32 frameNumber = 0;
 static bool iconMadeThisFrame = false;
 
 // ---------------------------------------------------------------- small helpers
@@ -89,6 +141,13 @@ static bool iconMadeThisFrame = false;
 // A random position from 0 up to (not including) 'range'.
 static int randomUnits(int range) {
 	return mulf32(rand() % 4096, range);
+}
+
+// sin(time * speed + phase) from the prototype, as a number from -4096 to 4096.
+// The angle only matters within one full turn, so it is fine that the
+// multiplication wraps around after a long time.
+static int wave(int anglePerFrame, int phase) {
+	return sinLerp((s16)(clockFrames * anglePerFrame + phase));
 }
 
 // The 3D chip stores each position in 16 bits, which only reaches 8 units,
@@ -151,6 +210,40 @@ static void drawRing(int radius, int halfThickness, int z, u16 color) {
 
 // ---------------------------------------------------------------- setup
 
+// The glow is a soft round spot: solid in the middle, fading to nothing at the
+// edge. It is a 64x64 texture where every pixel is white and only the
+// see-through amount changes (0 = invisible, 31 = solid).
+static void makeGlowTexture(void) {
+	static u8 pixels[GLOW_TEXTURE_SIZE * GLOW_TEXTURE_SIZE];
+	for (int y = 0; y < GLOW_TEXTURE_SIZE; y++) {
+		for (int x = 0; x < GLOW_TEXTURE_SIZE; x++) {
+			// distance from the middle of the texture, in half pixels (64 = the edge)
+			int dx = x * 2 - (GLOW_TEXTURE_SIZE - 1);
+			int dy = y * 2 - (GLOW_TEXTURE_SIZE - 1);
+			int radius = sqrt32(dx * dx + dy * dy);
+			// Same fade as the prototype: solid in the very middle (1/8 of the way out),
+			// 45 percent (14 of 31) a bit past halfway, nothing at the edge.
+			int solid = 0;
+			if (radius <= 8) {
+				solid = 31;
+			} else if (radius < 36) {
+				solid = 31 - (radius - 8) * 17 / 28;
+			} else if (radius < 64) {
+				solid = (64 - radius) / 2;
+			}
+			// In this texture format the top 5 bits of each pixel are the
+			// see-through amount and the low 3 bits pick the color (always color 0).
+			pixels[y * GLOW_TEXTURE_SIZE + x] = solid << 3;
+		}
+	}
+	static const u16 colors[8] = {RGB15(31, 31, 31)};
+
+	glGenTextures(1, &glowTexture);
+	glBindTexture(0, glowTexture);
+	glTexImage2D(0, 0, GL_RGB8_A5, TEXTURE_SIZE_64, TEXTURE_SIZE_64, 0, TEXGEN_OFF, pixels);
+	glColorTableEXT(0, 0, 8, 0, 0, colors);
+}
+
 void sceneInit(void) {
 	glInit();
 	glEnable(GL_TEXTURE_2D);
@@ -165,6 +258,7 @@ void sceneInit(void) {
 	for (int i = 0; i < STAR_COUNT; i++) {
 		stars[i].x = randomUnits(UNITS(16)) - UNITS(8);
 		stars[i].y = randomUnits(UNITS(6)) - UNITS(0.5);
+		stars[i].blinkPhase = rand() % FULL_TURN;
 	}
 
 	// Reserve video memory for the icon textures. They get their pictures later.
@@ -175,6 +269,7 @@ void sceneInit(void) {
 		iconSlots[i].gameNumber = -1;
 		iconSlots[i].lastUsed = 0;
 	}
+	makeGlowTexture();
 	glBindTexture(0, 0);
 }
 
@@ -193,7 +288,7 @@ static int iconTextureFor(int gameNumber) {
 	// Step 1: is the icon already in a slot?
 	for (int i = 0; i < ICON_SLOT_COUNT; i++) {
 		if (iconSlots[i].gameNumber == gameNumber) {
-			iconSlots[i].lastUsed = frameNumber;
+			iconSlots[i].lastUsed = clockFrames;
 			return iconSlots[i].texture;
 		}
 	}
@@ -219,7 +314,7 @@ static int iconTextureFor(int gameNumber) {
 	glBindTexture(0, 0);
 
 	iconSlots[oldest].gameNumber = gameNumber;
-	iconSlots[oldest].lastUsed = frameNumber;
+	iconSlots[oldest].lastUsed = clockFrames;
 	iconMadeThisFrame = true;
 	return iconSlots[oldest].texture;
 }
@@ -244,8 +339,59 @@ static void drawSky(void) {
 }
 
 static void drawStars(void) {
+	// Each star follows a slow wave and is hidden while its wave is near the bottom,
+	// so it blinks off for a moment every few seconds.
 	for (int i = 0; i < STAR_COUNT; i++) {
-		drawQuad(stars[i].x, stars[i].y, UNITS(-7), UNITS(0.09), UNITS(0.09), STAR_COLOR);
+		if (wave(ANGLE_PER_FRAME(1.5), stars[i].blinkPhase) > UNITS(-0.6)) {
+			drawQuad(stars[i].x, stars[i].y, UNITS(-7), UNITS(0.09), UNITS(0.09), STAR_COLOR);
+		}
+	}
+}
+
+// Starts one burst: 14 sparks flying outward in a circle from a random spot in the sky.
+static void startFirework(void) {
+	int centerX = randomUnits(UNITS(12)) - UNITS(6);
+	int centerY = UNITS(1.2) + randomUnits(UNITS(2.6));
+	u16 color = FIREWORK_COLORS[rand() % 4];
+	int used = 0;
+	for (int i = 0; i < SPARK_COUNT; i++) {
+		if (sparks[i].life <= 0 && used < SPARKS_PER_BURST) {
+			int angle = used * FULL_TURN / SPARKS_PER_BURST;
+			sparks[i].x = centerX;
+			sparks[i].y = centerY;
+			sparks[i].speedX = mulf32(UNITS(2.2), cosLerp(angle));
+			sparks[i].speedY = mulf32(UNITS(2.2), sinLerp(angle));
+			sparks[i].life = UNITS(1);
+			sparks[i].color = color;
+			used = used + 1;
+		}
+	}
+}
+
+// Moves the fireworks forward by one frame.
+static void updateFireworks(void) {
+	if (clockFrames > nextFireworkFrame) {
+		startFirework();
+		// the next burst comes 1.8 to 4.3 seconds later
+		nextFireworkFrame = clockFrames + 108 + rand() % 150;
+	}
+	for (int i = 0; i < SPARK_COUNT; i++) {
+		if (sparks[i].life > 0) {
+			sparks[i].life = sparks[i].life - UNITS(0.9) / 60;       // a spark lives a bit over a second
+			sparks[i].speedY = sparks[i].speedY - UNITS(1.6) / 60;   // gravity pulls it down
+			sparks[i].x = sparks[i].x + sparks[i].speedX / 60;
+			sparks[i].y = sparks[i].y + sparks[i].speedY / 60;
+		}
+	}
+}
+
+static void drawFireworks(void) {
+	for (int i = 0; i < SPARK_COUNT; i++) {
+		if (sparks[i].life > 0) {
+			// sparks shrink as they get older
+			int size = mulf32(UNITS(0.12), sparks[i].life);
+			drawQuad(sparks[i].x, sparks[i].y, UNITS(-6.5), size, size, sparks[i].color);
+		}
 	}
 }
 
@@ -301,13 +447,15 @@ static void drawWheel(int turnAngle) {
 		             hubZ, ACCENT_COLOR);
 	}
 
-	// bulbs: two per slot, sitting on the outer rim. Every other bulb is lit.
+	// bulbs: two per slot, sitting on the outer rim. Every other bulb is lit,
+	// and the lit ones swap twice a second.
+	int litOnes = (clockFrames / 30) % 2;
 	for (int bulb = 0; bulb < WHEEL_SLOTS * 2; bulb++) {
 		int angle = bulb * WHEEL_STEP / 2;
 		int x = mulf32(WHEEL_RADIUS, sinLerp(angle));
 		int y = -mulf32(WHEEL_RADIUS, cosLerp(angle));
 		u16 color = BULB_DARK_COLOR;
-		if (bulb % 2 == 0) {
+		if (bulb % 2 == litOnes) {
 			color = BULB_LIT_COLOR;
 		}
 		drawQuad(x, y, bulbZ, UNITS(0.16), UNITS(0.16), color);
@@ -319,10 +467,12 @@ static void drawWheel(int turnAngle) {
 // ---------------------------------------------------------------- game tiles
 
 // One gondola: a hanger bar, a colored frame, and the game icon.
-// 'size' is 4096 for normal size. 'brightness' is 0 (black) to 31 (full).
-static void drawTile(int x, int y, int z, int size, int iconTexture, u16 frameColor, int brightness) {
+// 'size' is 4096 for normal size. 'swingAngle' tilts the whole gondola.
+// 'brightness' is 0 (black) to 31 (full).
+static void drawTile(int x, int y, int z, int size, int swingAngle, int iconTexture, u16 frameColor, int brightness) {
 	glPushMatrix();
 	moveOrigin(x, y, z);
+	glRotateZi(swingAngle);
 	glScalef32(size, size, UNITS(1));
 
 	// the bar the gondola hangs from, just behind the frame
@@ -354,12 +504,22 @@ static void drawTile(int x, int y, int z, int size, int iconTexture, u16 frameCo
 	glPopMatrix(1);
 }
 
-// Places every tile that can be on screen around the wheel.
-// 'carouselPos' is the list position at the bottom of the wheel (4096 per game).
-static void drawTiles(const std::vector<int>& visibleGames, int carouselPos) {
+// Places every tile that can be on screen around the wheel, and works out
+// where the glow goes.
+static void drawTiles(const std::vector<int>& visibleGames) {
+	glowStrength = 0;
 	int gameCount = visibleGames.size();
 	if (gameCount == 0) {
 		return;
+	}
+	// Gondolas tilt when the wheel turns fast: 0.08 radians for each game per
+	// second of speed, but never more than half a radian (about 29 degrees).
+	int speedSwing = mulf32(carouselSpeed, RADIANS(0.08));
+	if (speedSwing > RADIANS(0.5)) {
+		speedSwing = RADIANS(0.5);
+	}
+	if (speedSwing < -RADIANS(0.5)) {
+		speedSwing = -RADIANS(0.5);
 	}
 	// the whole-number list position nearest to carouselPos
 	int nearest = (carouselPos + UNITS(0.5)) >> 12;
@@ -393,9 +553,15 @@ static void drawTiles(const std::vector<int>& visibleGames, int carouselPos) {
 		int angle = mulf32(offset, WHEEL_STEP);
 		int x = mulf32(WHEEL_RADIUS, sinLerp(angle));
 		int y = WHEEL_CENTER_Y - mulf32(WHEEL_RADIUS, cosLerp(angle));
-		// the selected one comes 1 unit toward the camera and grows by 70 percent
+		// the selected one comes 1 unit toward the camera, grows by 70 percent,
+		// and bobs gently up and down
 		int z = closeness;
 		int size = UNITS(1) + mulf32(closeness, UNITS(0.7));
+		int bob = mulf32(wave(ANGLE_PER_FRAME(2.4), 0), UNITS(0.06));
+		y = y + mulf32(closeness, bob);
+		// the others sway a little all the time, each one out of step with its neighbors
+		int sway = mulf32(wave(ANGLE_PER_FRAME(1.7), index * RADIANS(1)), RADIANS(0.04));
+		int swingAngle = speedSwing + mulf32(sway, UNITS(1) - closeness);
 
 		// Step 4: far tiles are darker, and the selected frame uses the accent color.
 		int brightness = 16 + ((closeness * 15) >> 12);
@@ -404,14 +570,72 @@ static void drawTiles(const std::vector<int>& visibleGames, int carouselPos) {
 			frameColor = ACCENT_COLOR;
 		}
 
-		drawTile(x, y, z, size, iconTextureFor(visibleGames[index]), frameColor, brightness);
+		drawTile(x, y, z, size, swingAngle, iconTextureFor(visibleGames[index]), frameColor, brightness);
+
+		// Step 5: the glow sits just behind the tile nearest to the selected spot.
+		if (step == 0) {
+			glowX = x;
+			glowY = y;
+			glowZ = z - UNITS(0.2);
+			glowStrength = closeness;
+		}
 	}
+}
+
+// The soft glow behind the selected tile. Its size pulses, and it fades out
+// while the wheel is between two games.
+static void drawGlow(void) {
+	// how solid the glow is, 0 to 31. Full strength is 75 percent (23 of 31).
+	int solid = (glowStrength * 23) >> 12;
+	if (solid < 1) {
+		return;   // the 3D chip treats 0 as "draw outlines only", so skip it
+	}
+	// 3.9 units across at most, pulsing between 70 and 100 percent of that
+	int pulse = UNITS(0.85) + mulf32(wave(ANGLE_PER_FRAME(4), 0), UNITS(0.15));
+	int size = mulf32(mulf32(UNITS(3.9), pulse), UNITS(0.4) + mulf32(glowStrength, UNITS(0.6)));
+	int half = size / 2;
+
+	glPolyFmt(POLY_ALPHA(solid) | POLY_CULL_NONE | POLY_ID(GLOW_POLYGON_ID));
+	glBindTexture(0, glowTexture);
+	glColor(ACCENT_COLOR);   // the white texture takes on this color
+	glBegin(GL_QUADS);
+	glTexCoord2t16(inttot16(0), inttot16(0));
+	vertex(glowX - half, glowY + half, glowZ);
+	glTexCoord2t16(inttot16(0), inttot16(GLOW_TEXTURE_SIZE));
+	vertex(glowX - half, glowY - half, glowZ);
+	glTexCoord2t16(inttot16(GLOW_TEXTURE_SIZE), inttot16(GLOW_TEXTURE_SIZE));
+	vertex(glowX + half, glowY - half, glowZ);
+	glTexCoord2t16(inttot16(GLOW_TEXTURE_SIZE), inttot16(0));
+	vertex(glowX + half, glowY + half, glowZ);
+	glEnd();
+	glBindTexture(0, 0);
+}
+
+// ---------------------------------------------------------------- animation
+
+void sceneSetCarousel(int selectedIndex, int halfStepsAway) {
+	carouselPos = (selectedIndex << 12) + halfStepsAway * UNITS(0.5);
+}
+
+void sceneStep(int selectedIndex) {
+	clockFrames = clockFrames + 1;
+
+	// The wheel glides toward the selected game.
+	int target = selectedIndex << 12;
+	int before = carouselPos;
+	carouselPos = carouselPos + mulf32(target - carouselPos, GLIDE_PER_FRAME);
+	// When it is nearly there the glide step rounds down to nothing, so finish the move.
+	if (abs(target - carouselPos) < 8) {
+		carouselPos = target;
+	}
+	carouselSpeed = (carouselPos - before) * 60;
+
+	updateFireworks();
 }
 
 // ---------------------------------------------------------------- one frame
 
-void sceneDraw(const std::vector<int>& visibleGames, int selectedIndex) {
-	frameNumber = frameNumber + 1;
+void sceneDraw(const std::vector<int>& visibleGames) {
 	iconMadeThisFrame = false;
 
 	// Step 1: the camera. A lens with a 40 degree view angle...
@@ -429,15 +653,18 @@ void sceneDraw(const std::vector<int>& visibleGames, int selectedIndex) {
 	glPolyFmt(POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(0));
 	glBindTexture(0, 0);
 
-	int carouselPos = selectedIndex << 12;
-
 	drawSky();
 	drawStars();
+	drawFireworks();
 	drawGroundAndTents();
 	// the wheel turns by one slot for every game the list moves
 	drawWheel(-mulf32(carouselPos, WHEEL_STEP));
-	drawTiles(visibleGames, carouselPos);
+	drawTiles(visibleGames);
 
-	// Step 3: hand the finished frame to the 3D chip. It shows up at the next screen refresh.
-	glFlush(0);
+	// Step 3: see-through shapes. The 3D chip draws these after all the solid
+	// ones, in the order they are sent.
+	drawGlow();
+
+	// Step 4: hand the finished frame to the 3D chip. It shows up at the next screen refresh.
+	glFlush(GL_TRANS_MANUALSORT);
 }

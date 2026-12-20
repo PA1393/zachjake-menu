@@ -3,7 +3,7 @@
 // Top screen:    a 3D night park where the games ride a Ferris wheel (scene.cpp).
 // Bottom screen: tabs for each system, the game list, and touch buttons.
 //
-// Controls: D-pad = move, L/R = change tab, A = play, X = favorite,
+// Controls: D-pad = turn the wheel, L/R = change tab, A = play, X = favorite,
 //           Y = sort by name/recent, START = settings, B = back.
 #include <nds.h>
 #include <stdio.h>
@@ -424,6 +424,13 @@ static void splash(void) {
 
 // ---------------------------------------------------------------- main
 
+// Counts screen refreshes (60 a second), so the animation keeps its speed
+// even if drawing a frame takes too long now and then.
+static volatile u32 refreshCount = 0;
+static void onScreenRefresh(void) {
+	refreshCount = refreshCount + 1;
+}
+
 static void handleTouch(void) {
 	touchPosition tp;
 	touchRead(&tp);
@@ -501,6 +508,10 @@ int main(int argc, char** argv) {
 	}
 	clearTopText();
 	int fadeLevel = 16;
+	// start the wheel 3 games to the side, so it spins into place
+	sceneSetCarousel(sel, -6);
+	irqSet(IRQ_VBLANK, onScreenRefresh);
+	u32 lastRefreshCount = refreshCount;
 
 	bool bottomDirty = true;  // true when the bottom screen needs to be redrawn
 	while (pmMainLoop()) {
@@ -509,15 +520,23 @@ int main(int argc, char** argv) {
 		int down = keysDown();
 		int rep = keysDownRepeat();
 
-		if (rep & KEY_UP) { moveSel(-1); bottomDirty = true; }
-		if (rep & KEY_DOWN) { moveSel(1); bottomDirty = true; }
-		if (rep & KEY_LEFT) { moveSel(-ROWS); bottomDirty = true; }
-		if (rep & KEY_RIGHT) { moveSel(ROWS); bottomDirty = true; }
+		// How many screen refreshes went by since the last time around (normally 1).
+		// After a popup or the settings screen it can be a lot, so cap it.
+		int framesPassed = refreshCount - lastRefreshCount;
+		lastRefreshCount = lastRefreshCount + framesPassed;
+		if (framesPassed > 4) {
+			framesPassed = 4;
+		}
+
+		if (rep & (KEY_UP | KEY_LEFT)) { moveSel(-1); bottomDirty = true; }
+		if (rep & (KEY_DOWN | KEY_RIGHT)) { moveSel(1); bottomDirty = true; }
 		if (down & (KEY_L | KEY_R)) {
 			int n = tabs.size();
 			tabIdx = (tabIdx + (down & KEY_R ? 1 : n - 1)) % n;
 			settings.lastTab = tabIdx;
 			buildList();
+			// nudge the wheel so the new set of games slides in
+			sceneSetCarousel(sel, 3);
 			bottomDirty = true;
 		}
 		if ((down & KEY_A) && current()) {
@@ -540,8 +559,11 @@ int main(int argc, char** argv) {
 		if (down & KEY_START) { settingsMenu(); buildList(); bottomDirty = true; }
 		if (down & KEY_TOUCH) { handleTouch(); if (tabs[tabIdx] == TAB_FAV) buildList(); bottomDirty = true; }
 
-		// top screen: the 3D scene is drawn fresh every frame
-		sceneDraw(visible, sel);
+		// top screen: move the animation forward, then draw the 3D scene fresh
+		for (int frame = 0; frame < framesPassed; frame++) {
+			sceneStep(sel);
+		}
+		sceneDraw(visible);
 
 		// bottom screen: only redrawn when something changed
 		if (bottomDirty) {

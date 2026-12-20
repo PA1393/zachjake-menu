@@ -9,7 +9,15 @@ void sceneInit(void);
 // Call this whenever the game list itself is rebuilt (after a rescan).
 void sceneForgetIcons(void);
 
+// Moves the animation forward by one 60th of a second: the wheel glides toward
+// the selected game, the fireworks fly. 'selectedIndex' says which entry of the
+// current tab's list is selected.
+void sceneStep(int selectedIndex);
+
+// Puts the wheel 'halfStepsAway' half-steps to the side of the selected game
+// right away (no gliding). The wheel then glides into place from there.
+void sceneSetCarousel(int selectedIndex, int halfStepsAway);
+
 // Draws one frame of the scene.
-// 'visibleGames' holds the game numbers shown in the current tab,
-// 'selectedIndex' says which entry of that list is selected.
-void sceneDraw(const std::vector<int>& visibleGames, int selectedIndex);
+// 'visibleGames' holds the game numbers shown in the current tab.
+void sceneDraw(const std::vector<int>& visibleGames);
