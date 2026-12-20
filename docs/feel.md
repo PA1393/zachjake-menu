@@ -51,6 +51,14 @@ Selection move:
 - The gondolas swing about the top of their hanger bar, not about their middle.
 - The glow sits behind the selected game's tile and grows in with it.
 
+Launch:
+
+- The dip uses ease-out cubic (it answers the press at once) and moves the tile 0.4 units back.
+- At the end of the fly the tile is about 3 times its selected size and 4.5 units closer (the prototype's numbers), and it has drifted to the middle of the screen. The glow is gone halfway through the fly.
+- B calls the launch off until the screens are fully white (frame 42). The tile goes home and the screens fade back in 8 frames. Every other button and tap is ignored during the launch, so the game that was picked is the one that starts.
+- If the game cannot be started, the screens fade back from white in 12 frames and then the "Couldn't start" message shows.
+- The top screen's text and its dark panels stay in front of the flying tile, like in the prototype.
+
 ## Changes after testing
 
 Numbers above that were changed after looking at the result in the emulator, and why.

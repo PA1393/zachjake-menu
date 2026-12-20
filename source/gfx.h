@@ -69,5 +69,5 @@ void drawStar(Canvas c, int x, int y, u16 color);
 // with the system's name. 'scale' 1 gives 32x32 pixels, 2 gives 64x64.
 void drawGameArt(Canvas c, int x, int y, Game& g, int scale);
 
-// Fade both screens: level 0 = normal, 16 = black.
-void setFade(int level);
+// Fades both screens with the master brightness.
+void setScreenFade(int level);  // -16 = black, 0 = normal, 16 = white

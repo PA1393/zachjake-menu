@@ -311,6 +311,7 @@ void drawGameArt(Canvas s, int x, int y, Game& g, int scale) {
 	else drawBadge(s, x, y, 32 * scale, g.system);
 }
 
-void setFade(int level) {
-	setBrightness(3, -level);
+void setScreenFade(int level) {
+	// libnds's setBrightness: screen 3 means both screens.
+	setBrightness(3, level);
 }

@@ -6,7 +6,7 @@
 //
 // Controls: D-pad = turn the wheel (past the last game it comes round to the first),
 //           L/R = change tab, A = play, X = favorite, Y = sort by name/recent,
-//           START = settings, B = back.
+//           START = settings, B = back. B during the launch animation calls it off.
 //           Hold SELECT to see how fast the menu is running.
 // Touch:    tap a tab to switch to it, tap a game to pick it, tap it again to play.
 //           The FAVE, MENU and PLAY buttons do the same as X, START and A.
@@ -15,6 +15,7 @@
 #include <string.h>
 #include <time.h>
 #include <algorithm>
+#include "ease.h"
 #include "gfx.h"
 #include "scene.h"
 #include "bottom.h"
@@ -498,7 +499,7 @@ static void settingsMenu(void) {
 // ---------------------------------------------------------------- splash
 
 static void splash(void) {
-	setFade(16);
+	setScreenFade(-16);
 	gradientV(TOP, 0, 0, 256, 192, T->bgTop, T->bgBottom);
 	fillRoundRect(TOP, 38, 52, 180, 88, 16, T->panel);
 	drawTextCentered(TOP, 128, 66, "ZACH JAKE", BIG, T->text);
@@ -508,7 +509,87 @@ static void splash(void) {
 	gradientV(BOTTOM, 0, 0, 256, 192, T->bgBottom, T->bgTop);
 	drawTextCentered(BOTTOM, 128, 86, "Starting up...", SMALL, T->dim);
 	gfxFlush();
-	for (int i = 16; i >= 0; i--) { setFade(i); swiWaitForVBlank(); swiWaitForVBlank(); }
+	for (int i = 16; i >= 0; i--) { setScreenFade(-i); swiWaitForVBlank(); swiWaitForVBlank(); }
+}
+
+// ---------------------------------------------------------------- launch
+
+// Starting a game is a short animation (docs/feel.md, "2. Launch"), counted in
+// frames from the press of A or PLAY. There are 60 frames in a second.
+// - Frames 0 to 6: the selected tile dips away from the camera and shrinks to 0.95.
+// - Frames 6 to 36: the tile flies at the camera, ease-in cubic.
+static const int LAUNCH_FLY_START = 6;
+// - Frames 18 to 42: both screens fade to white with the master brightness, ease-in.
+static const int LAUNCH_FADE_START = 18;
+static const int LAUNCH_FADE_FRAMES = 24;
+// - Frames 42 to 48: hold white, then start the game.
+static const int LAUNCH_GO_FRAME = 48;
+// B calls the launch off while the screens are not fully white yet. Then the
+// screens fade back to normal this quickly...
+static const int LAUNCH_CANCEL_FADE_FRAMES = 8;
+// ...and if the game could not be started, they fade back from white this
+// quickly before the message saying why shows up.
+static const int LAUNCH_FAIL_FADE_FRAMES = 12;
+// When the menu opens it fades in from black over 16 frames.
+static const int MENU_FADE_IN_FRAMES = 16;
+
+// Frames since A or PLAY was pressed, or -1 when no game is being started.
+static int launchFrame = -1;
+// How bright both screens are: -4096 = black, 0 = normal, 4096 = white.
+static Tween screenFade;
+// Why the last launch failed. It waits here until the screens are back to
+// normal, then shows in a message. Empty when there is nothing to show.
+static std::string launchError;
+
+// Moves the launch animation forward by one frame, and starts its later parts
+// on time.
+static void stepLaunch(void) {
+	if (launchFrame < 0) {
+		return;
+	}
+	launchFrame = launchFrame + 1;
+	if (launchFrame == LAUNCH_FLY_START) {
+		sceneTileFly();
+	}
+	if (launchFrame == LAUNCH_FADE_START) {
+		tweenStart(screenFade, 0, 4096, LAUNCH_FADE_FRAMES, EASE_IN_CUBIC);
+	}
+}
+
+// Stops the launch animation: the tile goes back to its place, and the screens
+// fade back to normal over 'fadeBackFrames' frames.
+static void callOffLaunch(int fadeBackFrames) {
+	launchFrame = -1;
+	sceneTileHome();
+	tweenAim(screenFade, 0, fadeBackFrames, EASE_OUT_CUBIC);
+}
+
+// At the end of the launch animation, starts the game.
+static void finishLaunch(void) {
+	if (launchFrame < LAUNCH_GO_FRAME) {
+		return;
+	}
+	// The screens have been white since frame 42. The selection cannot change
+	// during the launch (the D-pad and touch are ignored), so this is still the
+	// game that was picked. launchGame saves it and the tab first, so the menu
+	// comes back to it, and only returns if the game could not be started.
+	std::string error;
+	launchGame(*current(), error);
+	// still here, so it failed: fade back from white, and say why after that
+	launchError = error;
+	callOffLaunch(LAUNCH_FAIL_FADE_FRAMES);
+}
+
+// After a failed launch, says why once the screens are back to normal (the
+// message must never show while they are white), then puts the menu's bottom
+// screen back.
+static void showLaunchError(void) {
+	if (launchError.empty() || !tweenDone(screenFade)) {
+		return;
+	}
+	popup("Couldn't start", launchError);
+	bottomRedraw();
+	launchError.clear();
 }
 
 // ---------------------------------------------------------------- actions
@@ -516,18 +597,24 @@ static void splash(void) {
 // Each of these is one thing the player can do. The real buttons and the touch
 // screen both call them, so both ways work the same.
 
-// Starts the selected game. Only comes back if the game could not be started.
+// Starts the launch animation for the selected game. The main loop starts the
+// game itself when the animation is over.
 static void startSelectedGame(void) {
-	Game* game = current();
-	if (!game) {
+	// no game in this tab
+	if (!current()) {
+		return;
+	}
+	// a launch is already running
+	if (launchFrame >= 0) {
+		return;
+	}
+	// the last launch failed, and its message has not been shown yet
+	if (!launchError.empty()) {
 		return;
 	}
 	bottomPressButton(TAP_PLAY);
-	std::string error;
-	launchGame(*game, error);
-	// still here, so it failed: say why, then put the menu's bottom screen back
-	popup("Couldn't start", error);
-	bottomRedraw();
+	sceneTileDip();
+	launchFrame = 0;
 }
 
 // Marks the selected game as a favorite, or takes the mark away.
@@ -638,11 +725,11 @@ int main(int argc, char** argv) {
 	// Go from the splash picture to the menu: fade to black, uncover the 3D scene
 	// and the bottom screen's tabs and list, and let the main loop below fade back in.
 	for (int level = 0; level <= 16; level++) {
-		setFade(level);
+		setScreenFade(-level);
 		swiWaitForVBlank();
 	}
 	showMenuAgain();
-	int fadeLevel = 16;
+	tweenStart(screenFade, -4096, 0, MENU_FADE_IN_FRAMES, LINEAR);
 	// start the wheel 3 games to the side, so it spins into place
 	sceneSpinIn(sel, -6, START_SPIN_FRAMES);
 	irqSet(IRQ_VBLANK, onScreenRefresh);
@@ -686,41 +773,56 @@ int main(int argc, char** argv) {
 		bool dpadPressed = (down & dpadKeys) != 0;
 		bool heldRepeat = dpadRepeated && !dpadPressed;
 		bool dpadHeld = (keysHeld() & dpadKeys) != 0;
-		if (rep & (KEY_UP | KEY_LEFT)) {
-			moveSel(-1);
-		}
-		if (rep & (KEY_DOWN | KEY_RIGHT)) {
-			moveSel(1);
-		}
-		int tabCount = tabs.size();
-		if (down & KEY_R) {
-			changeTab((tabIdx + 1) % tabCount);
-		} else if (down & KEY_L) {
-			changeTab((tabIdx + tabCount - 1) % tabCount);
-		}
-		if (down & KEY_A) {
-			startSelectedGame();
-		}
-		if (down & KEY_X) {
-			toggleSelectedFavorite();
-		}
-		if (down & KEY_Y) {
-			sortRecentFirst = !sortRecentFirst;
-			buildList();
-			popup("Sorting", sortRecentFirst ? "Recently played games first." : "A to Z.");
-			bottomRedraw();
-		}
-		if (down & KEY_START) {
-			openSettings();
-		}
-		if (down & KEY_TOUCH) {
-			handleTouch();
+		if (launchFrame >= 0) {
+			// A game is being started. The launch is set on the game that was
+			// picked, so every button and tap is ignored, except B: it calls the
+			// launch off, as long as the screens are not fully white yet.
+			bool screensWhite = launchFrame >= LAUNCH_FADE_START + LAUNCH_FADE_FRAMES;
+			if ((down & KEY_B) && !screensWhite) {
+				callOffLaunch(LAUNCH_CANCEL_FADE_FRAMES);
+			}
+		} else {
+			if (rep & (KEY_UP | KEY_LEFT)) {
+				moveSel(-1);
+			}
+			if (rep & (KEY_DOWN | KEY_RIGHT)) {
+				moveSel(1);
+			}
+			int tabCount = tabs.size();
+			if (down & KEY_R) {
+				changeTab((tabIdx + 1) % tabCount);
+			} else if (down & KEY_L) {
+				changeTab((tabIdx + tabCount - 1) % tabCount);
+			}
+			if (down & KEY_X) {
+				toggleSelectedFavorite();
+			}
+			if (down & KEY_Y) {
+				sortRecentFirst = !sortRecentFirst;
+				buildList();
+				popup("Sorting", sortRecentFirst ? "Recently played games first." : "A to Z.");
+				bottomRedraw();
+			}
+			if (down & KEY_START) {
+				openSettings();
+			}
+			if (down & KEY_TOUCH) {
+				handleTouch();
+			}
+			// A goes last. Once a launch has started, nothing else may change the
+			// selected game, and the other buttons above can (X on the FAVES tab,
+			// tapping a row).
+			if (down & KEY_A) {
+				startSelectedGame();
+			}
 		}
 
 		// ---- both screens: move the animation forward
 		for (int frame = 0; frame < framesPassed; frame++) {
 			sceneStep(visible, sel, heldRepeat, dpadHeld);
 			bottomStep(tabIdx, sel, visible.size());
+			tweenStep(screenFade);
+			stepLaunch();
 		}
 
 		// ---- top screen: draw the 3D scene fresh
@@ -773,10 +875,16 @@ int main(int argc, char** argv) {
 			titleDirty = false;
 		}
 
-		if (fadeLevel > 0) {
-			fadeLevel = fadeLevel - 1;
-			setFade(fadeLevel);
-		}
+		// ---- both screens: how bright they are
+		// The fade's -4096 to 4096 becomes the brightness levels -16 to 16,
+		// rounded to the nearest level.
+		int fadeLevel = (tweenValue(screenFade) * 16 + 2048) >> 12;
+		setScreenFade(fadeLevel);
+
+		// ---- the launch: start the game once the screens have been white for a
+		// moment, or, after a failed launch, say why once they are back to normal
+		finishLaunch();
+		showLaunchError();
 
 		// ---- speed check: once a second, work out the numbers for the header
 		u32 workTicks = cpuGetTiming() - workStartTicks;

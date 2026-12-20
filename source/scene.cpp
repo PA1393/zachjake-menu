@@ -13,7 +13,8 @@
 // - To multiply two such numbers, use mulf32(a, b).
 // - Time is counted in frames. There are 60 frames in a second.
 //
-// The wheel's turn and the tiles growing and shrinking are tweens from ease.h.
+// The wheel's turn, the tiles growing and shrinking, and the selected tile's
+// launch moves are tweens from ease.h.
 // Their timings come from docs/feel.md.
 #include "scene.h"
 #include <nds.h>
@@ -120,6 +121,23 @@ static const int SWING_MOST = DEGREES(8);
 // Once the wheel rests and the swing is smaller than this, it stops for good.
 static const int SWING_STILL = DEGREES(0.2);
 
+// The selected tile's launch moves (docs/feel.md, "2. Launch"). main.cpp says
+// when each one starts.
+// Launch frames 0 to 6: the tile dips away from the camera and shrinks to 0.95.
+// The dip is quick and eases out, so the press shows at once.
+static const int DIP_FRAMES = 6;
+static const int DIP_SHRINK = UNITS(0.05);   // taken off the size: 1.7 becomes about 1.6
+static const int DIP_DEPTH = UNITS(0.4);     // how far it moves away from the camera
+// Launch frames 6 to 36: the tile flies at the camera, slow at first, then fast.
+static const int FLY_FRAMES = 30;
+// At the end of the fly it is 3.2 times its selected size (added to the size of 1),
+// like the prototype's 1.7 to 5.2...
+static const int FLY_GROWTH = UNITS(2.2);
+// ...and 4.5 units closer to the camera, also from the prototype.
+static const int FLY_FORWARD = UNITS(4.5);
+// A launch that is called off: the tile goes back to its place and size this quickly.
+static const int HOME_FRAMES = 8;
+
 // Stars and fireworks
 static const int STAR_COUNT = 36;
 static const int SPARK_COUNT = 28;       // enough for two bursts at once
@@ -176,6 +194,11 @@ struct TilePop {
 static TilePop tilePops[TILE_POP_COUNT];
 // The game number of the selected game, or -1 when the tab is empty.
 static int selectedGame = -1;
+
+// How far along the selected tile's two launch moves are: 0 = not at all,
+// 4096 = all the way. Both sit on 0 when no game is being started.
+static Tween launchDip;
+static Tween launchFly;
 
 // Frames since the menu started. Every animation is worked out from this.
 static u32 clockFrames = 0;
@@ -652,6 +675,9 @@ static void drawTiles(const std::vector<int>& visibleGames) {
 	// whole-number list position nearest to it
 	int wheelPos = tweenValue(wheelTween);
 	int nearest = (wheelPos + UNITS(0.5)) >> 12;
+	// how far along the selected tile's launch moves are (both 0 when no game is starting)
+	int dip = tweenValue(launchDip);
+	int fly = tweenValue(launchFly);
 
 	for (int step = -TILES_EACH_SIDE; step <= TILES_EACH_SIDE; step++) {
 		// Step 1: which game sits at this spot?
@@ -706,7 +732,22 @@ static void drawTiles(const std::vector<int>& visibleGames) {
 		int sway = mulf32(wave(ANGLE_PER_FRAME(1.7), index * RADIANS(1)), RADIANS(0.04));
 		int swingAngle = gondolaSwing + mulf32(sway, UNITS(1) - shown);
 
-		// Step 6: far tiles are darker, and the selected frame uses the accent color.
+		// Step 6: while a game is starting, the selected tile makes its launch moves.
+		if (gameNumber == selectedGame && (dip != 0 || fly != 0)) {
+			// the dip: a little smaller, and a little away from the camera
+			size = size - mulf32(size, mulf32(dip, DIP_SHRINK));
+			z = z - mulf32(dip, DIP_DEPTH);
+			// the fly: much bigger, and toward the camera
+			size = size + mulf32(size, mulf32(fly, FLY_GROWTH));
+			z = z + mulf32(fly, FLY_FORWARD);
+			// It also moves to the middle of the screen (y = 0), so it fills the
+			// screen evenly. This takes the bob away along with the rest of y.
+			y = y - mulf32(y, fly);
+			// and it stops swinging, so it flies straight
+			swingAngle = swingAngle - mulf32(swingAngle, fly);
+		}
+
+		// Step 7: far tiles are darker, and the selected frame uses the accent color.
 		int brightness = 16 + ((shown * 15) >> 12);
 		u16 frameColor = DIM_FRAME_COLOR;
 		if (shown > UNITS(0.5)) {
@@ -715,13 +756,18 @@ static void drawTiles(const std::vector<int>& visibleGames) {
 
 		drawTile(x, y, z, size, swingAngle, iconTextureFor(gameNumber), frameColor, brightness);
 
-		// Step 7: the glow sits just behind the selected game's tile, and gets
-		// stronger as the tile grows.
+		// Step 8: the glow sits just behind the selected game's tile, and gets
+		// stronger as the tile grows. When the tile flies at the camera, the glow
+		// fades out twice as fast, so it is gone halfway through the fly.
 		if (gameNumber == selectedGame) {
 			glowX = x;
 			glowY = y;
 			glowZ = z - UNITS(0.2);
-			glowStrength = shown;
+			int glowLeft = UNITS(1) - 2 * fly;
+			if (glowLeft < 0) {
+				glowLeft = 0;
+			}
+			glowStrength = mulf32(shown, glowLeft);
 		}
 	}
 }
@@ -979,8 +1025,27 @@ void sceneStep(const std::vector<int>& visibleGames, int selectedIndex, bool hel
 		}
 	}
 
-	// Step 4: the fireworks.
+	// Step 4: the selected tile's launch moves.
+	tweenStep(launchDip);
+	tweenStep(launchFly);
+
+	// Step 5: the fireworks.
 	updateFireworks();
+}
+
+// The launch moves start from wherever the tile is right now, so nothing jumps
+// when a launch starts while the tile is still going home from one called off.
+void sceneTileDip(void) {
+	tweenAim(launchDip, UNITS(1), DIP_FRAMES, EASE_OUT_CUBIC);
+}
+
+void sceneTileFly(void) {
+	tweenAim(launchFly, UNITS(1), FLY_FRAMES, EASE_IN_CUBIC);
+}
+
+void sceneTileHome(void) {
+	tweenAim(launchDip, 0, HOME_FRAMES, EASE_OUT_CUBIC);
+	tweenAim(launchFly, 0, HOME_FRAMES, EASE_OUT_CUBIC);
 }
 
 // ---------------------------------------------------------------- one frame
