@@ -15,12 +15,12 @@ Where the redesign stands. Read this after `CLAUDE.md` and `REDESIGN-SPEC.md`. T
   - The selection move: the wheel turns one slot in 12 frames, goes a touch past and settles. Holding the D-pad spins it steadily. The selected tile pops, the gondolas swing like pendulums, and the bottom screen's highlight slides in 7 frames.
   - The launch: the tile dips, flies at the camera, both screens fade to white, then the game starts. B calls it off before the screens are white.
   - The return from a game: no splash, fade in from white with the same game selected, the tile pops in.
-- Launching a game and returning to the menu still work, with the same game selected on return (tested with the hello world test app, started by A, by the PLAY button and by tapping the selected row; a game with no emulator shows "Couldn't start" after the screens fade back).
+- Spec step 6 is complete with the boot splash (`docs/feel.md`, part 4): from white, the "ZACH JAKE" logo pops in inside the empty wheel, the bulbs and the bottom screen's dots light up one by one while the menu looks for games, then the logo fades and the tiles drop onto the wheel. Any button or a tap skips it from frame 30. A slow SD card just makes the bulbs and dots go round again. Coming back from a game still shows no splash.
+- Launching a game and returning to the menu still work, with the same game selected on return (tested with the hello world test app, started by A, by the PLAY button and by tapping the selected row; a game with no emulator shows "Couldn't start" after the screens fade back). Tested again with A after the splash round.
 
 ## Not done
 
-- Step 6: only the splash is left. Right now a power-on shows v1's splash and a simple fade from black into the menu. The screens are white when the splash starts (see "Changes after testing" in `docs/feel.md`), so the new splash should start from white.
-- Step 7: Big Picture skin, skin switching, folding the settings screen in. v1's six color themes still exist, but now they only color the old screens: settings, popups, the splash and the "finding games" screen.
+- Step 7: Big Picture skin, skin switching, folding the settings screen in. v1's six color themes still exist, but now they only color the old screens: settings, popups and the "finding games" screen (which now only shows for "Find games again" and on a return from a game).
 - Step 8: sounds.
 - Step 9: `README.md`. It still describes v1 (old screenshot, old D-pad controls).
 - Nothing has run on a real DSi yet.
@@ -30,7 +30,8 @@ Where the redesign stands. Read this after `CLAUDE.md` and `REDESIGN-SPEC.md`. T
 - `source/scene.cpp`: everything the 3D chip draws on the top screen.
 - `source/bottom.cpp`: everything on the bottom screen. Its header comment explains the layers.
 - `source/gfx.cpp`: screen setup and 2D drawing onto "canvases" (top text layer, bottom screen, a 32x32 scratch canvas for icons, a 256x32 one for list rows).
-- `source/main.cpp`: game list, tabs, buttons and touch, top screen text, the launch and return timelines, the v1 settings screen and popups.
+- `source/main.cpp`: game list, tabs, buttons and touch, top screen text, the splash, hand off, launch and return timelines, the v1 settings screen and popups.
+- The splash is split three ways: main.cpp counts its frames and says when things start ("boot splash" and "hand off from the splash" sections), scene.cpp draws the logo, veil, bulbs and dropping tiles (`sceneSplash...`, `sceneDropTiles`), bottom.cpp draws the dots and fades the menu in (`bottomSplash...`).
 - `source/ease.cpp`: the easing curves and the small tween that every timed move uses.
 - Untouched: `launch.cpp`, `library.cpp`, `nds_loader_arm9.c`, `bootloader/`, `bootstub/`, fonts.
 
@@ -57,6 +58,16 @@ Bottom screen (step 5):
 - **The pill, list and bar start in place** when the menu opens, instead of gliding in from the top-left corner like the prototype. It looks better when coming back from a game.
 - **MENU shrinks late.** The settings screen takes over the screen at once, so its shrink only shows when you come back. FAVE and PLAY shrink right away (PLAY shows during the launch animation).
 
+Boot splash:
+
+- **It does not look like the prototype's splash, on purpose.** The prototype drops the letters one by one on a flat dark screen. The splash brief asked for the logo popping in with the wheel's bulbs behind it, so that is what was built. The dots and "STARTING UP" on the bottom screen are the prototype's.
+- **The park shows through behind the logo.** A dark see-through sheet (the "veil") dims the park instead of a flat dark screen, so the hand off is just the veil lifting. The bottom screen keeps its stripes.
+- **The logo uses v1's big font, not the prototype's pixel font**, and it is drawn at its natural size so it stays sharp. The pop from 0.8 to full size is a real 3D scale.
+- **Fades use the DSi's layer blending.** The top text layer fades in as a whole over the scene, and the bottom screen's tabs and buttons fade in as a whole over the stripes. The list rows fade through their sprites' see-through setting.
+- **Looking for games cannot run in the background.** The splash gets one turn per folder the scan opens. In melonDS the whole scan takes about 3 frames. On a real, slow SD card the splash may skip frames while the card is read, but it keeps its speed because it counts screen refreshes.
+- **The wheel no longer turns in when the menu opens.** It stands still and the tiles drop onto it.
+- **The splash has one set of colors.** v1's themes no longer color it.
+
 The feel round changed more of the spec's motion (the glide, the launch length, the fade from black on return). Those changes and their reasons are in `docs/feel.md`, under "Choices the rules leave open" and "Changes after testing".
 
 ## Frame rate
@@ -70,9 +81,11 @@ Measured in melonDS in DS mode, not on a real DSi. Hold SELECT in the menu to se
 | Holding the D-pad | 60 | 52% | 76% |
 | Changing tabs | 60 | 43% | 68% |
 | Starting a launch and calling it off, over and over | 60 | 17% | 55% |
+| The hand off after the splash (tiles dropping, menu fading in) | 60 | 24% | 53% |
 
 - Percent means "of the time one frame has". Anything under 100% means no dropped frame.
-- These are from after the feel round. Moving costs more than before it (holding was 44% with a worst frame of 55%), because a held D-pad now moves 10 games a second and each move restarts the title's slide-in and repaints a list row. The launch and the return add almost nothing.
+- Sitting still was measured again after the splash round: 15% average, 38% worst, with one second at 51%. The fades cost nothing, because the DSi's video chip does them.
+- The other rows are from after the feel round. Moving costs more than before it (holding was 44% with a worst frame of 55%), because a held D-pad now moves 10 games a second and each move restarts the title's slide-in and repaints a list row. The launch and the return add almost nothing.
 - What the big jobs cost, in percent of one frame: 3D scene 10 to 19, title strip on the top screen 25 to 29, repainting one list row about 30, repainting the tab row about 30, repainting the bar 15.
 - The title strip is still the biggest single cost while moving. If a later step needs more room, start there.
 
@@ -106,6 +119,7 @@ env -u WAYLAND_DISPLAY DISPLAY=:99 flatpak run --socket=x11 --nosocket=wayland \
     --env=QT_QPA_PLATFORM=xcb net.kuribo64.melonDS "$PWD/zachjake.nds" &
 
 python3 tools/emu.py tap 252 100       # do this first, see gotchas
+python3 tools/emu.py hover             # same, but without a tap (a tap skips the splash)
 python3 tools/emu.py key Down          # tap a key
 python3 tools/emu.py key BackSpace 3   # hold a key for 3 seconds
 python3 tools/emu.py shot out.png      # 256x384 picture of both screens
@@ -133,6 +147,9 @@ Emulator:
 - Screenshots are over 0.1 seconds late, so short things (a button shrinking) need the tap started in the background and the shot taken at once: `(python3 tools/emu.py tap 40 165 &); python3 tools/emu.py shot out.png`.
 - Check small details by zooming in or counting pixels, not by looking at a row of small screenshots. For motion, read numbers off the filmed frames (where the yellow tile frame is, how bright the screen is) instead of judging by eye.
 - Starting melonDS straight into the menu skips the part where a real DSi loads the menu. So a normal start in the emulator shows a few white frames before the splash, and a return from a game shows white the whole way.
+- Filming the splash: start filming only when the melonDS window has reached its full size (`emu.py win` ends in `256, 405)`), or the film comes out empty. The film starts a few frames before the splash does, so count frames from the first one that is less than fully white. The recorder repeats a frame now and then, so film timings are good to about 1 frame.
+- Holding SELECT for the speed numbers also skips the splash. To measure the hand off, press SELECT during the splash and read the numbers one second later.
+- To test a slow SD card, put a short wait (a few `swiWaitForVBlank()`) in `showSplashDuringScan` in main.cpp for one test build. To test "No SD card", make the `libraryInit()` check in `main()` fail for one test build. Take both out again.
 
 Build and git:
 
@@ -144,6 +161,8 @@ Launch and return:
 - `launchGame` only runs after the 48-frame launch animation, from `finishLaunch()` in main.cpp. Nothing else may change the selected game while `launchFrame` is 0 or more.
 - The menu leaves `zachjake/playing.txt` on the SD card right before a game starts and deletes it at startup. That file is the only way it knows a game just exited. Delete it by hand to see the splash again after a killed emulator run.
 - The loader sets the screen brightness back to normal before the game starts, so the white fade does not leak into the game.
+- A power-on (no `playing.txt`) runs `runSplash()` and then `startHandOff()`. A return from a game runs neither. Keep it that way: the two paths only share the scan.
+- The hand off runs inside the main loop, so buttons work during it. The settings screen and the sorting message wait until `handOffRunning` is false.
 - A popup or the settings screen stops the main loop. If one opens during a fade, the screens stay part-faded until it closes. The "couldn't start" message waits for the fade to finish for this reason.
 
 DSi 3D:
@@ -153,6 +172,8 @@ DSi 3D:
 - See-through shapes that overlap each other need different polygon IDs, or one will not blend over the other.
 - Calling `glTexImage2D` again on a texture of the same size reuses its memory. That is how icon slots get new pictures.
 - Only one new icon texture is made per frame, so a slow SD card read cannot stall the animation for long.
+- The top text layer is blended over the scene as a whole (`setTopTextSolid`, 0 to 16). The main loop sets it every frame from `sceneTextPanelsShown()`, so the text fades together with the dark panels behind it. It starts at 16 (`gfxInit`), and only the splash sets it to 0.
+- The splash logo and the veil are see-through shapes with their own polygon IDs (4 and 5). The bulbs are drawn after the veil, in front of it.
 - The top text layer is two strips (header rows 0 to 14, title area rows 146 to 191). Redraw and copy only the strip that changed. After anything draws over the whole top screen (settings, splash), call `clearTopText()`.
 
 DSi 2D (bottom screen):
@@ -164,10 +185,12 @@ DSi 2D (bottom screen):
 - Sprite memory (bank D, 128 KB) is nearly full: 122 KB used. A new sprite picture needs an old one to go.
 - A 16-bit sprite's "alpha" must be 1 to 15. 0 hides the sprite. Blending inside a window only works if bit 5 of `SUB_WIN_IN` is set.
 - Each screen line can only show so many sprite pixels (about 2,100). The list uses about 1,350 at worst. melonDS does not check this, a real DSi does.
+- During the splash the window hides the canvas everywhere except the list area (`SUB_WIN_OUT` without bit 3), so the dots show and the tabs and buttons do not. `bottomSplashEnd()` puts it back.
+- The canvas is blended over the stripes (`REG_BLDALPHA_SUB`). `bottomInit()` sets it to "all canvas". If it is ever left at 0 the whole bottom canvas comes out black (this happened on the "No SD card" screen).
 - `bottomDraw()` must be the first thing after `swiWaitForVBlank()`, so sprites move while the screen is between pictures.
 
 Working with helpers (subagents):
 
 - A helper's private copy of the repo starts from the last pushed commit, not from local commits. Push first, or tell the helper to merge the local commit.
 - Helpers cannot run the emulator. Give them the exact design (names, numbers, which files they may touch), have them build with no warnings and commit in their copy, then bring the commit over with `git cherry-pick -n` and test it here.
-- Two helpers can work at once only if they touch different files (the feel round split `bottom.cpp` from `scene.cpp` and `main.cpp`).
+- Two helpers can work at once only if they touch different files (the feel round split `bottom.cpp` from `scene.cpp` and `main.cpp`; the splash round gave one helper `bottom.cpp`, one `scene.cpp`, and kept `main.cpp` and `gfx.cpp` here).

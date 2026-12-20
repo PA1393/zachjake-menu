@@ -47,6 +47,11 @@ void gfxInit(void) {
 	bgSetPriority(textLayer, 0);  // 0 = in front
 	bgSetPriority(0, 1);          // the 3D scene sits behind the text
 	screenMemory[TOP] = bgGetGfxPtr(textLayer);
+	// The 2D chip can mix a whole layer with the layer behind it. Tell it which
+	// two: the text layer (3) in front, the 3D scene (0) behind. The text starts
+	// out solid. setTopTextSolid changes how solid it is.
+	REG_BLDCNT = BLEND_ALPHA | BLEND_SRC_BG3 | BLEND_DST_BG0;
+	setTopTextSolid(16);
 	vramSetBankB(VRAM_B_TEXTURE);
 	vramSetBankF(VRAM_F_TEX_PALETTE);
 
@@ -314,4 +319,13 @@ void drawGameArt(Canvas s, int x, int y, Game& g, int scale) {
 void setScreenFade(int level) {
 	// libnds's setBrightness: screen 3 means both screens.
 	setBrightness(3, level);
+}
+
+void setTopTextSolid(int level) {
+	// Two shares out of 16: how much of the text layer shows, and how much of
+	// the 3D scene behind it shows through. Only the text layer's own pixels
+	// are mixed. Its see-through pixels show the scene as always.
+	int textShare = level;
+	int sceneShare = 16 - level;
+	REG_BLDALPHA = textShare | (sceneShare << 8);
 }

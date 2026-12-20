@@ -8,6 +8,7 @@
 //           L/R = change tab, A = play, X = favorite, Y = sort by name/recent,
 //           START = settings, B = back. B during the launch animation calls it off.
 //           Hold SELECT to see how fast the menu is running.
+//           Any button or a tap skips the splash that shows when the DSi is switched on.
 // Touch:    tap a tab to switch to it, tap a game to pick it, tap it again to play.
 //           The FAVE, MENU and PLAY buttons do the same as X, START and A.
 #include <nds.h>
@@ -354,8 +355,10 @@ static void scanProgress(const char* folder, int found) {
 	gfxFlush();
 }
 
-static void rescan(void) {
-	libraryScan(scanProgress);
+// Looks through the SD card for games and rebuilds the tabs and the list.
+// The scan calls 'progress' once for every folder it opens.
+static void rescan(void (*progress)(const char* folder, int found)) {
+	libraryScan(progress);
 	sceneForgetIcons();
 	buildTabs();
 	buildList(settings.lastPath);
@@ -470,7 +473,7 @@ static void settingsMenu(void) {
 			saveSettings();
 			break;
 		case S_RESCAN:
-			rescan();
+			rescan(scanProgress);
 			return;
 		case S_EMUS: {
 			std::string text;
@@ -496,20 +499,180 @@ static void settingsMenu(void) {
 	}
 }
 
-// ---------------------------------------------------------------- splash
+// ---------------------------------------------------------------- frame counting and screen brightness
 
-static void splash(void) {
-	setScreenFade(-16);
-	gradientV(TOP, 0, 0, 256, 192, T->bgTop, T->bgBottom);
-	fillRoundRect(TOP, 38, 52, 180, 88, 16, T->panel);
-	drawTextCentered(TOP, 128, 66, "ZACH JAKE", BIG, T->text);
-	fillRect(TOP, 70, 92, 116, 2, T->accent);
-	drawTextCentered(TOP, 128, 100, "MENU", BIG, T->accent);
-	drawTextCentered(TOP, 128, 170, "v" MENU_VERSION, SMALL, T->dim);
-	gradientV(BOTTOM, 0, 0, 256, 192, T->bgBottom, T->bgTop);
-	drawTextCentered(BOTTOM, 128, 86, "Starting up...", SMALL, T->dim);
-	gfxFlush();
-	for (int i = 16; i >= 0; i--) { setScreenFade(-i); swiWaitForVBlank(); swiWaitForVBlank(); }
+// Counts screen refreshes (60 a second), so the animation keeps its speed
+// even if drawing a frame takes too long now and then.
+static volatile u32 refreshCount = 0;
+static void onScreenRefresh(void) {
+	refreshCount = refreshCount + 1;
+}
+
+// How bright both screens are: -4096 = black, 0 = normal, 4096 = white.
+static Tween screenFade;
+
+// Sets both screens' brightness from screenFade. Its -4096 to 4096 becomes
+// the brightness levels -16 to 16, rounded to the nearest level.
+static void showScreenFade(void) {
+	int fadeLevel = (tweenValue(screenFade) * 16 + 2048) >> 12;
+	setScreenFade(fadeLevel);
+}
+
+// ---------------------------------------------------------------- boot splash
+
+// When the DSi is switched on, the menu shows a splash while it looks for
+// games (docs/feel.md, "4. Boot splash"). It is counted in frames from its
+// first picture. There are 60 frames in a second.
+// - Frames 0 to 20: both screens fade in from white, ease-out. (The screens
+//   are already white while the DSi loads the menu.)
+static const int SPLASH_FADE_FRAMES = 20;
+// - Frames 0 to 24: the "ZACH JAKE" logo pops in on the top screen (scene.cpp
+//   holds its length). From frame 16 the word "MENU" fades in under it.
+static const int SPLASH_MENU_WORD_FRAME = 16;
+// - Frame 12: the menu starts looking for games on the SD card. By now the
+//   logo has reached its size (it only settles back by 2 pixels after this)
+//   and the fade from white is nearly over. That matters because reading the
+//   SD card cannot be paused to draw a frame: the splash only gets a turn
+//   between two folders, and may skip frames while the card is read.
+static const int SPLASH_SCAN_FRAME = 12;
+// - Frames 24 to 84: hold. The Ferris wheel's bulbs light up one by one behind
+//   the logo, a new one every 4 frames, and the loading dots on the bottom
+//   screen light up one by one, a new one every 8 frames. The first bulb and
+//   the first dot light at frame 28, the last ones at frame 76.
+static const int SPLASH_HOLD_START = 24;
+static const int SPLASH_HOLD_FRAMES = 60;
+static const int SPLASH_BULB_FRAMES = 4;
+static const int SPLASH_DOT_FRAMES = 8;
+//   If looking for games takes longer than the hold, the bulbs and dots go
+//   dark and light up again, round and round, until the games are found.
+// - From frame 30 on, any button or a tap skips the rest of the hold. (A press
+//   before frame 30 is remembered and skips at frame 30.)
+static const int SPLASH_SKIP_FRAME = 30;
+// - Frames 84 to 120: the hand off to the menu (see "hand off" below).
+static const int SPLASH_HAND_OFF_FRAME = 84;
+//   The hand off never starts sooner than this many frames after the games are
+//   found. In those frames the top screen loads the game icons (one per frame,
+//   9 tiles) and the bottom screen paints its list rows (one per frame), all
+//   unseen, so nothing pops in during the hand off.
+static const int SPLASH_WARMUP_FRAMES = 10;
+
+// Frames since the splash's first picture.
+static int splashFrame = 0;
+// What refreshCount was when the splash last showed a frame.
+static u32 splashRefreshCount = 0;
+// True once a button or a tap has asked to skip the rest of the hold.
+static bool splashSkipAsked = false;
+
+// Moves the splash forward by one frame, and starts its parts on time.
+static void stepSplash(void) {
+	splashFrame = splashFrame + 1;
+	if (splashFrame == SPLASH_MENU_WORD_FRAME) {
+		sceneSplashShowMenuWord();
+	}
+	if (splashFrame <= SPLASH_HOLD_START) {
+		return;
+	}
+	// The hold: how many bulbs and dots are lit. 'holdFrame' counts the frames
+	// of this round of the hold, from 1 to 60. After frame 60 a new round
+	// starts, with everything dark again. (The scene and the bottom screen stop
+	// counting at their last bulb and last dot, so both stay fully lit for the
+	// last 8 frames of every round, and are still lit when the hand off starts.)
+	int holdFrame = (splashFrame - SPLASH_HOLD_START - 1) % SPLASH_HOLD_FRAMES + 1;
+	sceneSplashBulbs(holdFrame / SPLASH_BULB_FRAMES);
+	// The dots are counted half a step early, so the first dot lights together
+	// with the first bulb and the last dot together with the last bulb.
+	bottomSplashDots((holdFrame + SPLASH_DOT_FRAMES / 2) / SPLASH_DOT_FRAMES);
+}
+
+// Shows the next frame of the splash on both screens. If no screen refresh has
+// come since the last call, there is nothing new to show, and it returns right
+// away. If several have come (reading the SD card can take a while), it moves
+// the splash forward by that many frames, so the splash keeps its speed.
+static void showSplashFrame(void) {
+	// Step 1: how many screen refreshes went by since the last frame shown.
+	int framesPassed = refreshCount - splashRefreshCount;
+	if (framesPassed == 0) {
+		return;
+	}
+	splashRefreshCount = splashRefreshCount + framesPassed;
+
+	// Step 2: the bottom screen first, like the main loop does.
+	bottomDraw(tabIdx, visible, sel);
+
+	// Step 3: a button or a tap asks to skip. (The lid closing counts as a
+	// button to scanKeys, so leave that one out.)
+	scanKeys();
+	if (keysDown() & ~KEY_LID) {
+		splashSkipAsked = true;
+	}
+
+	// Step 4: move everything forward.
+	for (int frame = 0; frame < framesPassed; frame++) {
+		stepSplash();
+		sceneStep(visible, sel, false, false);
+		bottomStep(tabIdx, sel, visible.size());
+		tweenStep(screenFade);
+	}
+
+	// Step 5: the top screen, and how bright both screens are.
+	sceneDraw(visible);
+	showScreenFade();
+}
+
+// The scan calls this once for every folder it opens, so the splash keeps
+// moving while the menu looks for games. Which folder it is does not matter here.
+static void showSplashDuringScan(const char* folder, int found) {
+	showSplashFrame();
+}
+
+// Runs the splash from its first picture until the hand off to the menu is
+// due. It looks for games on the SD card along the way, so when it returns
+// the tabs and the game list are ready.
+static void runSplash(void) {
+	// Step 1: the first picture, with both screens still white. The 3D chip
+	// shows a picture one screen refresh after it was drawn, so wait for two
+	// refreshes before the fade from white starts. The text layer over the
+	// scene starts out invisible, and fades in during the hand off.
+	setTopTextSolid(0);
+	sceneSplashStart();
+	bottomSplashStart();
+	bottomDraw(tabIdx, visible, sel);
+	sceneDraw(visible);
+	swiWaitForVBlank();
+	swiWaitForVBlank();
+	// A button still held from before the menu started must not count as a
+	// press, so read the buttons once now.
+	scanKeys();
+	tweenStart(screenFade, 4096, 0, SPLASH_FADE_FRAMES, EASE_OUT_CUBIC);
+	splashRefreshCount = refreshCount;
+
+	// Step 2: frames 0 to 12. The screens fade in and the logo pops in.
+	while (pmMainLoop() && splashFrame < SPLASH_SCAN_FRAME) {
+		swiWaitForVBlank();
+		showSplashFrame();
+	}
+
+	// Step 3: look for games. The splash gets a turn between two folders
+	// (showSplashDuringScan).
+	emulatorsInit();
+	tabIdx = settings.lastTab;
+	rescan(showSplashDuringScan);
+	// The games are found: the wheel stands on the game from last time.
+	sceneSplashGamesFound(visible, sel);
+	int gamesFoundFrame = splashFrame;
+
+	// Step 4: the rest of the splash. Its hold ends at frame 84, or at a skip
+	// from frame 30 on, but not before the menu has had its frames to get ready.
+	while (pmMainLoop()) {
+		bool skipNow = splashSkipAsked && splashFrame >= SPLASH_SKIP_FRAME;
+		bool holdOver = splashFrame >= SPLASH_HAND_OFF_FRAME || skipNow;
+		bool menuReady = splashFrame >= gamesFoundFrame + SPLASH_WARMUP_FRAMES;
+		if (holdOver && menuReady) {
+			break;
+		}
+		swiWaitForVBlank();
+		showSplashFrame();
+	}
 }
 
 // ---------------------------------------------------------------- the "playing" marker
@@ -566,14 +729,8 @@ static const int LAUNCH_CANCEL_FADE_FRAMES = 8;
 // ...and if the game could not be started, they fade back from white this
 // quickly before the message saying why shows up.
 static const int LAUNCH_FAIL_FADE_FRAMES = 12;
-// When the DSi is switched on, the menu fades in from black over 16 frames
-// after the splash.
-static const int MENU_FADE_IN_FRAMES = 16;
-
 // Frames since A or PLAY was pressed, or -1 when no game is being started.
 static int launchFrame = -1;
-// How bright both screens are: -4096 = black, 0 = normal, 4096 = white.
-static Tween screenFade;
 // Why the last launch failed. It waits here until the screens are back to
 // normal, then shows in a message. Empty when there is nothing to show.
 static std::string launchError;
@@ -690,6 +847,60 @@ static void endReturn(void) {
 	returnRunning = false;
 }
 
+// ---------------------------------------------------------------- hand off from the splash
+
+// The end of the splash is the menu's entrance (docs/feel.md, "4. Boot
+// splash", frames 84 to 120). The main loop runs it, so the buttons already
+// work. It is counted in frames from the end of the hold.
+// - Frame 0: on the top screen the logo fades out and the dark veil lifts.
+//   On the bottom screen the loading dots fade out, and then the tabs, the
+//   list and the buttons fade in.
+// - Frame 4: the game tiles drop onto the wheel, the selected one first, each
+//   one 2 frames after the one before, with a small bounce.
+static const int HAND_OFF_DROP_FRAME = 4;
+// - Frame 10: the top screen's text and the dark panels behind it fade in, and
+//   the game's title starts its slide-in.
+static const int HAND_OFF_TEXT_FRAME = 10;
+// - Frame 12: the selected tile has reached its place. The gondolas get a
+//   gentle swing, as if the wheel shook a little when it landed.
+static const int HAND_OFF_SWING_FRAME = 12;
+// - Frame 36: everything has arrived.
+static const int HAND_OFF_FRAMES = 36;
+
+// True while the hand off is running.
+static bool handOffRunning = false;
+// Frames since the hand off started.
+static int handOffFrame = 0;
+
+// Starts the hand off, right after the splash's hold.
+static void startHandOff(void) {
+	sceneSplashEnd();
+	bottomSplashEnd();
+	handOffRunning = true;
+	handOffFrame = 0;
+}
+
+// Moves the hand off forward by one frame, and starts its parts on time.
+static void stepHandOff(void) {
+	if (!handOffRunning) {
+		return;
+	}
+	handOffFrame = handOffFrame + 1;
+	if (handOffFrame == HAND_OFF_DROP_FRAME) {
+		sceneDropTiles(sel);
+	}
+	if (handOffFrame == HAND_OFF_TEXT_FRAME) {
+		sceneShowTextPanels();
+		titleAnim = 0;
+	}
+	if (handOffFrame == HAND_OFF_SWING_FRAME) {
+		sceneSwingGondolas();
+	}
+	if (handOffFrame == HAND_OFF_FRAMES) {
+		handOffRunning = false;
+	}
+}
+
 // ---------------------------------------------------------------- actions
 
 // Each of these is one thing the player can do. The real buttons and the touch
@@ -733,6 +944,12 @@ static void toggleSelectedFavorite(void) {
 
 // Opens the settings screen, and puts the menu back on both screens afterwards.
 static void openSettings(void) {
+	// The settings screen paints over both screens, and during the hand off
+	// from the splash parts of them are still hidden or faded. So it waits
+	// until the menu has fully arrived (0.6 seconds).
+	if (handOffRunning) {
+		return;
+	}
 	bottomPressButton(TAP_MENU);
 	settingsMenu();
 	buildList();
@@ -742,9 +959,6 @@ static void openSettings(void) {
 // After a tab change, the wheel starts 1.5 games to the side and turns onto the
 // selected game over 18 frames (0.3 seconds), so the new set of games slides in.
 static const int TAB_SPIN_FRAMES = 18;
-// When the DSi is switched on, the wheel starts 3 games to the side and turns
-// into place over 36 frames (0.6 seconds).
-static const int START_SPIN_FRAMES = 36;
 
 // Switches to tab number 'newTab' (counted from the left, starting at 0).
 static void changeTab(int newTab) {
@@ -785,32 +999,31 @@ static void handleTouch(void) {
 
 // ---------------------------------------------------------------- main
 
-// Counts screen refreshes (60 a second), so the animation keeps its speed
-// even if drawing a frame takes too long now and then.
-static volatile u32 refreshCount = 0;
-static void onScreenRefresh(void) {
-	refreshCount = refreshCount + 1;
-}
-
 int main(int argc, char** argv) {
 	// Tapping POWER while in the menu goes back to the DSi system menu
 	pmClearResetJumpTarget();
 
 	// Both screens start white. The DSi shows white screens while it loads the
-	// menu, and the menu cannot tell yet whether a game just exited (it has to
-	// read the SD card first). If one did, the screens must stay white until
-	// the menu fades in, with no dark flicker in between. If not, the splash
-	// below starts from black by itself.
+	// menu, and both ways of starting go on from white with no dark flicker in
+	// between: the splash fades in from white, and so does the menu when a
+	// game just exited.
 	setScreenFade(16);
 
 	gfxInit();
 	sceneInit();
 	bottomInit();
+	irqSet(IRQ_VBLANK, onScreenRefresh);
 	// A held button repeats after 18 frames, then every 6 frames.
 	keysSetRepeat(18, 6);
 
 	if (!libraryInit()) {
-		splash();
+		// No SD card means no games and no menu. Show the park with an empty
+		// wheel on the top screen, and say what is wrong on the bottom screen.
+		drawHeader();
+		sceneDraw(visible);
+		swiWaitForVBlank();
+		swiWaitForVBlank();
+		setScreenFade(0);
 		popup("No SD card", "Couldn't read the SD card. Turn the DSi off, check the card, and try again.");
 		while (pmMainLoop()) swiWaitForVBlank();
 		return 0;
@@ -825,20 +1038,17 @@ int main(int argc, char** argv) {
 	if (isDSiMode()) setCpuClock(settings.fastCpu);
 
 	// Did a game just exit? Then there is no splash: both screens stay white
-	// while the menu gets ready. (The "finding games" picture is still painted
-	// during the scan, but nobody sees it under the white.)
+	// while the menu gets ready, and then the menu fades in.
 	bool returning = cameBackFromGame();
-	if (!returning) {
-		splash();
-	}
-	emulatorsInit();
-	tabIdx = settings.lastTab;
-	rescan();
-
 	if (returning) {
-		// Coming back from a game: uncover the 3D scene and the bottom screen's
-		// tabs and list under the white, put the wheel on the saved game, and let
-		// the main loop below run the return animation.
+		// Coming back from a game: look for games under the white. (The
+		// "finding games" picture is painted during the scan, but nobody sees
+		// it.) Then uncover the 3D scene and the bottom screen's tabs and list,
+		// put the wheel on the saved game, and let the main loop below run the
+		// return animation.
+		emulatorsInit();
+		tabIdx = settings.lastTab;
+		rescan(scanProgress);
 		showMenuAgain();
 		tweenSet(screenFade, 4096);
 		sceneArrive(visible, sel);
@@ -849,18 +1059,11 @@ int main(int argc, char** argv) {
 		// then only sees presses that start after this.
 		scanKeys();
 	} else {
-		// Go from the splash picture to the menu: fade to black, uncover the 3D scene
-		// and the bottom screen's tabs and list, and let the main loop below fade back in.
-		for (int level = 0; level <= 16; level++) {
-			setScreenFade(-level);
-			swiWaitForVBlank();
-		}
-		showMenuAgain();
-		tweenStart(screenFade, -4096, 0, MENU_FADE_IN_FRAMES, LINEAR);
-		// start the wheel 3 games to the side, so it spins into place
-		sceneSpinIn(sel, -6, START_SPIN_FRAMES);
+		// The DSi was just switched on: show the splash, which looks for games
+		// along the way, and let the main loop below run the hand off to the menu.
+		runSplash();
+		startHandOff();
 	}
-	irqSet(IRQ_VBLANK, onScreenRefresh);
 	u32 lastRefreshCount = refreshCount;
 
 	// For the speed check: a stopwatch that counts 33,513,982 ticks a second,
@@ -925,7 +1128,9 @@ int main(int argc, char** argv) {
 			if (down & KEY_X) {
 				toggleSelectedFavorite();
 			}
-			if (down & KEY_Y) {
+			// (The sorting message paints over the bottom screen, so like the
+			// settings screen it waits for the hand off from the splash.)
+			if ((down & KEY_Y) && !handOffRunning) {
 				sortRecentFirst = !sortRecentFirst;
 				buildList();
 				popup("Sorting", sortRecentFirst ? "Recently played games first." : "A to Z.");
@@ -952,6 +1157,7 @@ int main(int argc, char** argv) {
 			tweenStep(screenFade);
 			stepLaunch();
 			stepReturn();
+			stepHandOff();
 		}
 
 		// ---- top screen: draw the 3D scene fresh
@@ -1005,10 +1211,11 @@ int main(int argc, char** argv) {
 		}
 
 		// ---- both screens: how bright they are
-		// The fade's -4096 to 4096 becomes the brightness levels -16 to 16,
-		// rounded to the nearest level.
-		int fadeLevel = (tweenValue(screenFade) * 16 + 2048) >> 12;
-		setScreenFade(fadeLevel);
+		showScreenFade();
+		// The top screen's text is as solid as the dark panels behind it. Both
+		// are gone during the splash and fade in together at the hand off.
+		// (4096 becomes the 2D chip's 16, rounded to the nearest level.)
+		setTopTextSolid((sceneTextPanelsShown() * 16 + 2048) >> 12);
 
 		// ---- the launch: start the game once the screens have been white for a
 		// moment, or, after a failed launch, say why once they are back to normal

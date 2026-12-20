@@ -39,3 +39,16 @@ void bottomPressButton(Tap button);
 // (the settings screen, a popup, the "finding games" screen).
 // It clears the canvas and puts the tabs and buttons back.
 void bottomRedraw(void);
+
+// The boot splash (main.cpp runs it; docs/feel.md, "4. Boot splash").
+// Keep calling bottomStep and bottomDraw every frame while it runs, as usual.
+
+// Starts the splash: the bottom screen shows only the striped background, a row
+// of 7 loading dots (all off) and the words "STARTING UP". The tabs, the list
+// and the buttons are hidden. Call it once, after bottomInit.
+void bottomSplashStart(void);
+// Says how many of the 7 loading dots are lit, counted from the left.
+void bottomSplashDots(int litCount);
+// The hand off to the menu: the dots and the words fade out over 8 frames, then
+// the tabs, the list and the buttons fade in over 18 frames.
+void bottomSplashEnd(void);

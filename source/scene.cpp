@@ -13,12 +13,18 @@
 // - To multiply two such numbers, use mulf32(a, b).
 // - Time is counted in frames. There are 60 frames in a second.
 //
-// The wheel's turn, the tiles growing and shrinking, and the selected tile's
-// launch and return moves are tweens from ease.h.
+// The wheel's turn, the tiles growing and shrinking, the selected tile's
+// launch and return moves, and the boot splash are tweens from ease.h.
 // Their timings come from docs/feel.md.
+//
+// The boot splash uses the same scene: a dark veil hangs over the park, the
+// wheel's bulbs light up one by one in front of it, and the "ZACH JAKE MENU"
+// logo sits in front of everything. At the end the veil lifts and the game
+// tiles drop onto the wheel.
 #include "scene.h"
 #include <nds.h>
 #include <stdlib.h>
+#include <string.h>
 #include "ease.h"
 #include "gfx.h"
 #include "library.h"
@@ -49,6 +55,8 @@ static const u16 HANGER_COLOR = col(201, 184, 255);      // #c9b8ff
 static const u16 ACCENT_COLOR = col(255, 201, 74);       // #ffc94a
 static const u16 DIM_FRAME_COLOR = col(74, 58, 143);     // #4a3a8f
 static const u16 ICON_BACK_COLOR = col(20, 14, 43);      // #140e2b, shows where an icon is see-through
+static const u16 VEIL_COLOR = col(7, 6, 26);             // #07061a, the prototype's splash color
+static const u16 MENU_TEXT_COLOR = col(255, 246, 224);   // #fff6e0, the menu's text color
 static const u16 FIREWORK_COLORS[4] = {
 	col(255, 93, 143),   // pink   #ff5d8f
 	col(255, 201, 74),   // yellow #ffc94a
@@ -150,6 +158,43 @@ static const int ARRIVE_POP_FRAMES = 12;
 // out and die down by themselves.
 static const int ARRIVE_SWING = DEGREES(3);
 
+// The boot splash (docs/feel.md, "4. Boot splash"). main.cpp says when each
+// part starts.
+// Splash frames 0 to 24: the "ZACH JAKE" logo pops in from 0.8 of its size to
+// full size, with ease-out back.
+static const int LOGO_START_SIZE = UNITS(0.8);
+static const int LOGO_POP_FRAMES = 24;
+// The word "MENU" under it fades in this quickly.
+static const int MENU_WORD_FADE_FRAMES = 8;
+// Each word is a 256x32 picture, as wide as the screen. These are the screen
+// rows their middles sit on. At full size "ZACH JAKE" covers rows 48 to 79.
+// Both words sit inside the wheel, clear of the bulbs along its bottom rim.
+static const int LOGO_MIDDLE_Y = 64;
+static const int MENU_WORD_MIDDLE_Y = 88;
+// Extra pixels between the letters, so the words read as a logo.
+static const int LOGO_LETTER_GAP = 2;
+static const int MENU_WORD_LETTER_GAP = 4;
+// How solid the dark veil over the park is during the splash (21 of 31 is
+// about 68 percent).
+static const int VEIL_SOLID = 21;
+// Hand off frame 0: the logo fades out, and the veil lifts.
+static const int LOGO_FADE_FRAMES = 8;
+static const int VEIL_LIFT_FRAMES = 18;
+// During the splash, the bulbs on the lower half of the wheel light up one by
+// one: from 90 degrees left of the bottom to 90 degrees right, 13 bulbs.
+static const int SPLASH_BULB_COUNT = 13;
+// Hand off frame 4: the tiles drop onto the wheel, one starting every 2 frames.
+// Each drop takes 14 frames and starts 5.5 units above the tile's place, which
+// is above the top of the screen.
+static const int DROP_GAP_FRAMES = 2;
+static const int DROP_FRAMES = 14;
+static const int DROP_HEIGHT = UNITS(5.5);
+// The last tile to drop is the 9th (4 on each side of the selected one), so
+// every drop is over this many frames after the first one starts.
+static const int DROP_TOTAL_FRAMES = TILES_EACH_SIDE * 2 * DROP_GAP_FRAMES + DROP_FRAMES;
+// Hand off frame 10: the dark panels behind the text fade in.
+static const int PANELS_FADE_FRAMES = 18;
+
 // Stars and fireworks
 static const int STAR_COUNT = 36;
 static const int SPARK_COUNT = 28;       // enough for two bursts at once
@@ -164,6 +209,8 @@ static const int GLOW_TEXTURE_SIZE = 64;
 static const int GLOW_POLYGON_ID = 1;
 static const int HEADER_POLYGON_ID = 2;
 static const int FADE_POLYGON_ID = 3;
+static const int VEIL_POLYGON_ID = 4;
+static const int LOGO_POLYGON_ID = 5;   // both words of the logo (they never overlap)
 
 // The dark fade behind the title area uses a picture that is 8 pixels wide and
 // 64 tall (texture sizes must be powers of two). Only its first 46 rows are used.
@@ -218,6 +265,28 @@ static Tween tileDip;
 // 4096 = all the way. It sits on 0 when no game is being started.
 static Tween launchFly;
 
+// The boot splash. When the menu comes back from a game there is no splash,
+// and all of these sit on "nothing to show" (no veil, no logo, panels and
+// tiles shown, bulbs blinking as usual).
+// How solid the dark veil over the park is (0 to 31).
+static Tween veilSolid;
+// The logo's size (4096 = full size), and how solid each of its two words
+// is (0 to 31).
+static Tween logoSize;
+static Tween logoSolid;
+static Tween menuWordSolid;
+// How far the dark panels behind the text have faded in: 0 = gone, 4096 = fully there.
+static Tween textPanelsShown;
+// How many of the bulbs on the lower half of the wheel are lit, or -1 for
+// "blink as usual".
+static int splashLitBulbs = -1;
+// True while the game tiles are not drawn (until they drop onto the wheel).
+static bool tilesHidden = false;
+// Frames since the tiles started dropping onto the wheel, or -1 when no drop
+// is going on. 'dropCenter' is the list position of the tile that drops first.
+static int dropFrame = -1;
+static int dropCenter = 0;
+
 // Frames since the menu started. Every animation is worked out from this.
 static u32 clockFrames = 0;
 
@@ -241,6 +310,9 @@ static u32 nextFireworkFrame = 90;   // the first burst comes after 1.5 seconds
 
 static int fadeTexture;
 static int glowTexture;
+// The two words of the splash logo, "ZACH JAKE" and "MENU".
+static int logoTexture;
+static int menuWordTexture;
 // Where the glow goes this frame. drawTiles fills these in.
 static int glowX;
 static int glowY;
@@ -392,6 +464,34 @@ static void makeFadeTexture(void) {
 	glColorTableEXT(0, 0, 8, 0, 0, colors);
 }
 
+// One word of the splash logo as a 256x32 texture: the word in the middle,
+// with 'letterGap' extra pixels between its letters, and see-through everywhere else.
+static void makeWordTexture(int* texture, const char* word, FontSize font, u16 color, int letterGap) {
+	// Step 1: clear the 256x32 scratch canvas. The smooth edges of the letters
+	// get mixed toward the veil's color, because that is what shows behind them.
+	fillRect(ROW, 0, 0, ROW_CANVAS_WIDTH, ROW_CANVAS_HEIGHT, SEE_THROUGH);
+	setTextBackdrop(ROW, VEIL_COLOR);
+
+	// Step 2: where the word starts, so it sits in the middle both ways.
+	int letterCount = strlen(word);
+	int wordWidth = textWidth(word, font) + letterGap * (letterCount - 1);
+	int x = (ROW_CANVAS_WIDTH - wordWidth) / 2;
+	int y = (ROW_CANVAS_HEIGHT - fontHeight(font)) / 2;
+
+	// Step 3: draw it one letter at a time, with the gap after each letter.
+	for (int i = 0; i < letterCount; i++) {
+		char letter[2] = {word[i], 0};
+		int letterWidth = drawText(ROW, x, y, letter, font, color);
+		x = x + letterWidth + letterGap;
+	}
+
+	// Step 4: copy the canvas into a new texture. Same format as the icons:
+	// 15-bit color, and a top bit that says whether the pixel is see-through.
+	glGenTextures(1, texture);
+	glBindTexture(0, *texture);
+	glTexImage2D(0, 0, GL_RGBA, TEXTURE_SIZE_256, TEXTURE_SIZE_32, 0, TEXGEN_OFF, gfxBuffer(ROW));
+}
+
 void sceneInit(void) {
 	glInit();
 	glEnable(GL_TEXTURE_2D);
@@ -423,7 +523,12 @@ void sceneInit(void) {
 	}
 	makeGlowTexture();
 	makeFadeTexture();
+	makeWordTexture(&logoTexture, "ZACH JAKE", BIG, ACCENT_COLOR, LOGO_LETTER_GAP);
+	makeWordTexture(&menuWordTexture, "MENU", SMALL, MENU_TEXT_COLOR, MENU_WORD_LETTER_GAP);
 	glBindTexture(0, 0);
+
+	// The panels behind the text are fully there, unless the splash takes them away.
+	tweenSet(textPanelsShown, UNITS(1));
 }
 
 void sceneForgetIcons(void) {
@@ -569,6 +674,40 @@ static void drawGroundAndTents(void) {
 	}
 }
 
+// During the splash: is the bulb at this angle on the screen lit?
+// 'screenAngle' is where the bulb is right now, counted from the bottom of the
+// wheel (negative = the left side, positive = the right side).
+// The bulbs on the lower half of the wheel are numbered 0 (90 degrees left of
+// the bottom) to 12 (90 degrees right), and the first 'splashLitBulbs' of them are lit.
+static bool splashBulbLit(int screenAngle) {
+	// Step 1: bring the angle into -half a turn to +half a turn. The wheel may
+	// have turned many times, either way, so the angle can be anything.
+	// (A remainder keeps the sign of the number it came from.)
+	screenAngle = screenAngle % FULL_TURN;
+	if (screenAngle < -FULL_TURN / 2) {
+		screenAngle = screenAngle + FULL_TURN;
+	}
+	if (screenAngle >= FULL_TURN / 2) {
+		screenAngle = screenAngle - FULL_TURN;
+	}
+
+	// Step 2: its number, counted in bulb places (15 degrees each) from 90
+	// degrees left of the bottom, rounded to the nearest place. Bulbs further
+	// round than that are on the upper half, and stay off.
+	int bulbSpacing = WHEEL_STEP / 2;
+	int fromLeftEnd = screenAngle + DEGREES(90) + bulbSpacing / 2;
+	if (fromLeftEnd < 0) {
+		return false;
+	}
+	int bulbNumber = fromLeftEnd / bulbSpacing;
+	if (bulbNumber >= SPLASH_BULB_COUNT) {
+		return false;
+	}
+
+	// Step 3: they light up in that order.
+	return bulbNumber < splashLitBulbs;
+}
+
 // The wheel: two rims, 12 spokes, a hub and 24 light bulbs.
 // 'turnAngle' is how far the whole wheel is turned.
 static void drawWheel(int turnAngle) {
@@ -578,10 +717,12 @@ static void drawWheel(int turnAngle) {
 
 	// The parts sit at slightly different depths so the 3D chip always
 	// knows which one is in front: spokes, then rims, then hub, then bulbs.
+	// During the splash the dark veil goes between the hub and the bulbs
+	// (0.1 units in front of the rims), so the bulbs shine through it.
 	int spokeZ = UNITS(-0.05);
 	int rimZ = 0;
 	int hubZ = UNITS(0.05);
-	int bulbZ = UNITS(0.1);
+	int bulbZ = UNITS(0.15);
 
 	drawRing(WHEEL_RADIUS, UNITS(0.07), rimZ, OUTER_RIM_COLOR);
 	drawRing(mulf32(WHEEL_RADIUS, UNITS(0.55)), UNITS(0.05), rimZ, INNER_RIM_COLOR);
@@ -606,14 +747,19 @@ static void drawWheel(int turnAngle) {
 	}
 
 	// bulbs: two per slot, sitting on the outer rim. Every other bulb is lit,
-	// and the lit ones swap twice a second.
+	// and the lit ones swap twice a second. During the splash they light up
+	// one by one instead.
 	int litOnes = (clockFrames / 30) % 2;
 	for (int bulb = 0; bulb < WHEEL_SLOTS * 2; bulb++) {
 		int angle = bulb * WHEEL_STEP / 2;
 		int x = mulf32(WHEEL_RADIUS, sinLerp(angle));
 		int y = -mulf32(WHEEL_RADIUS, cosLerp(angle));
+		bool lit = (bulb % 2 == litOnes);
+		if (splashLitBulbs >= 0) {
+			lit = splashBulbLit(angle + turnAngle);
+		}
 		u16 color = BULB_DARK_COLOR;
-		if (bulb % 2 == litOnes) {
+		if (lit) {
 			color = BULB_LIT_COLOR;
 		}
 		drawQuad(x, y, bulbZ, UNITS(0.16), UNITS(0.16), color);
@@ -681,6 +827,36 @@ static TilePop* findPop(int gameNumber) {
 	return nullptr;
 }
 
+// When the tiles drop onto the wheel at the end of the splash: how far along
+// this tile's drop is, 0 = just starting high above its place, 4096 = landed
+// (a little more for a moment, because the drop bounces a little past its place).
+// Returns -1 if its turn has not come yet.
+// 'fromCenter' is how many places the tile is from the one that drops first.
+static int dropProgress(int fromCenter) {
+	// Step 1: no drop going on, or the tile is too far out to drop: it is in place.
+	if (dropFrame < 0 || abs(fromCenter) > TILES_EACH_SIDE) {
+		return UNITS(1);
+	}
+	// Step 2: its turn. The middle one goes first, then the ones next to it,
+	// left and right in turns: 0, -1, +1, -2, +2, and so on.
+	int turn = fromCenter * 2;
+	if (fromCenter < 0) {
+		turn = -fromCenter * 2 - 1;
+	}
+	// Step 3: each turn starts 2 frames after the one before.
+	int framesIntoDrop = dropFrame - turn * DROP_GAP_FRAMES;
+	if (framesIntoDrop < 0) {
+		return -1;
+	}
+	// Step 4: how far along it is. Ease-out back alone goes 10 percent past
+	// the end, and on a 5.5 unit drop that is a big bounce (the selected tile
+	// went 14 pixels below its place). A plain ease-out does not go past at
+	// all. So mix them, 3 parts ease-out back to 1 part plain ease-out: the
+	// selected tile now goes 7 pixels below its place.
+	int progress = framesIntoDrop * UNITS(1) / DROP_FRAMES;
+	return (ease(EASE_OUT_BACK, progress) * 3 + ease(EASE_OUT_CUBIC, progress)) / 4;
+}
+
 // Places every tile that can be on screen around the wheel, and works out
 // where the glow goes.
 static void drawTiles(const std::vector<int>& visibleGames) {
@@ -722,11 +898,28 @@ static void drawTiles(const std::vector<int>& visibleGames) {
 		int x = mulf32(WHEEL_RADIUS, sinLerp(angle));
 		int y = WHEEL_CENTER_Y - mulf32(WHEEL_RADIUS, cosLerp(angle));
 
-		// Step 4: how selected is it? 'amount' is 0 for a normal tile and 4096
+		// Step 4: its icon. This loads the icon if it is not loaded yet, even
+		// while the tiles are hidden during the splash, so the icons are ready
+		// by the time the tiles drop onto the wheel.
+		int gameNumber = visibleGames[index];
+		int iconTexture = iconTextureFor(gameNumber);
+
+		// Step 5: at the end of the splash the tiles drop onto the wheel, one
+		// after another. Until then they are hidden, and so is a tile whose turn
+		// to drop has not come yet. 'dropped' says how far along its drop is
+		// (4096 = in place, which is what it is when nothing is dropping).
+		if (tilesHidden) {
+			continue;
+		}
+		int dropped = dropProgress((nearest + step) - dropCenter);
+		if (dropped < 0) {
+			continue;
+		}
+
+		// Step 6: how selected is it? 'amount' is 0 for a normal tile and 4096
 		// for the selected one, and goes a little over 4096 while it grows.
 		// 'shown' is the same but kept between 0 and 4096, for the things
 		// that should not shoot past.
-		int gameNumber = visibleGames[index];
 		int amount = 0;
 		TilePop* pop = findPop(gameNumber);
 		if (pop != nullptr) {
@@ -740,7 +933,7 @@ static void drawTiles(const std::vector<int>& visibleGames) {
 			shown = UNITS(1);
 		}
 
-		// Step 5: the selected one comes toward the camera, grows by 70 percent,
+		// Step 7: the selected one comes toward the camera, grows by 70 percent,
 		// and bobs gently up and down
 		int z = mulf32(amount, SELECTED_FORWARD);
 		int size = UNITS(1) + mulf32(amount, SELECTED_GROWTH);
@@ -751,7 +944,7 @@ static void drawTiles(const std::vector<int>& visibleGames) {
 		int sway = mulf32(wave(ANGLE_PER_FRAME(1.7), index * RADIANS(1)), RADIANS(0.04));
 		int swingAngle = gondolaSwing + mulf32(sway, UNITS(1) - shown);
 
-		// Step 6: while a game is starting, the selected tile makes its launch
+		// Step 8: while a game is starting, the selected tile makes its launch
 		// moves. Coming back from a game, it uses the dip too, to grow back from
 		// a little small and a little far away.
 		if (gameNumber == selectedGame && (dip != 0 || fly != 0)) {
@@ -768,18 +961,24 @@ static void drawTiles(const std::vector<int>& visibleGames) {
 			swingAngle = swingAngle - mulf32(swingAngle, fly);
 		}
 
-		// Step 7: far tiles are darker, and the selected frame uses the accent color.
+		// Step 9: a dropping tile is still above its place: 5.5 units at the
+		// start of its drop, then less and less. Near the end it goes a little
+		// below its place and comes back up (the small bounce).
+		y = y + DROP_HEIGHT - mulf32(DROP_HEIGHT, dropped);
+
+		// Step 10: far tiles are darker, and the selected frame uses the accent color.
 		int brightness = 16 + ((shown * 15) >> 12);
 		u16 frameColor = DIM_FRAME_COLOR;
 		if (shown > UNITS(0.5)) {
 			frameColor = ACCENT_COLOR;
 		}
 
-		drawTile(x, y, z, size, swingAngle, iconTextureFor(gameNumber), frameColor, brightness);
+		drawTile(x, y, z, size, swingAngle, iconTexture, frameColor, brightness);
 
-		// Step 8: the glow sits just behind the selected game's tile, and gets
+		// Step 11: the glow sits just behind the selected game's tile, and gets
 		// stronger as the tile grows. When the tile flies at the camera, the glow
 		// fades out twice as fast, so it is gone halfway through the fly.
+		// While the tile drops onto the wheel, the glow comes in with it.
 		if (gameNumber == selectedGame) {
 			glowX = x;
 			glowY = y;
@@ -788,7 +987,11 @@ static void drawTiles(const std::vector<int>& visibleGames) {
 			if (glowLeft < 0) {
 				glowLeft = 0;
 			}
-			glowStrength = mulf32(shown, glowLeft);
+			int landed = dropped;
+			if (landed > UNITS(1)) {
+				landed = UNITS(1);
+			}
+			glowStrength = mulf32(mulf32(shown, glowLeft), landed);
 		}
 	}
 }
@@ -824,37 +1027,56 @@ static void drawGlow(void) {
 
 // ---------------------------------------------------------------- panels behind the text
 
-// A corner of a flat shape given in screen pixels (0..256 across, 0..192 down).
-// drawTextPanels sets the camera up so that 64 steps of the 3D chip's position
-// numbers are exactly one pixel.
-static void pixelVertex(int x, int y) {
-	glVertex3v16(x * 64, y * 64, 0);
-}
-
-// Two dark see-through panels in front of everything else, so the text that
-// main.cpp draws over the scene is easy to read: a bar across the top, and a
-// fade at the bottom behind the game title.
-static void drawTextPanels(void) {
-	// Step 1: swap the camera for a flat one that maps positions straight to
-	// screen pixels: 4 units wide and 3 units tall, top-left corner at 0,0.
+// Swaps the camera for a flat one that maps positions straight to screen
+// pixels: 4 units wide and 3 units tall, top-left corner at 0,0. Then 64 steps
+// of the 3D chip's position numbers are exactly one pixel.
+static void useScreenPixelCamera(void) {
 	glMatrixMode(GL_PROJECTION);
 	glLoadIdentity();
 	glOrthof32(0, inttof32(4), inttof32(3), 0, inttof32(-1), inttof32(1));
 	glMatrixMode(GL_MODELVIEW);
 	glLoadIdentity();
+}
 
-	// Step 2: the header bar, 72 percent solid (22 of 31).
-	glPolyFmt(POLY_ALPHA(22) | POLY_CULL_NONE | POLY_ID(HEADER_POLYGON_ID));
-	glColor(TEXT_BACKDROP);
-	glBegin(GL_QUADS);
-	pixelVertex(0, 0);
-	pixelVertex(0, HEADER_HEIGHT);
-	pixelVertex(SCREEN_W, HEADER_HEIGHT);
-	pixelVertex(SCREEN_W, 0);
-	glEnd();
+// A corner of a flat shape given in screen pixels (0..256 across, 0..192 down),
+// for the camera from useScreenPixelCamera.
+static void pixelVertex(int x, int y) {
+	glVertex3v16(x * 64, y * 64, 0);
+}
 
-	// Step 3: the fade. The texture decides how solid each row is.
-	glPolyFmt(POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(FADE_POLYGON_ID));
+// The same, but given in 64ths of a pixel, for a shape whose corners do not
+// land on whole pixels.
+static void finePixelVertex(int x, int y) {
+	glVertex3v16(x, y, 0);
+}
+
+// Two dark see-through panels in front of everything else, so the text that
+// main.cpp draws over the scene is easy to read: a bar across the top, and a
+// fade at the bottom behind the game title. They are gone during the splash
+// and fade in at its end. Needs the camera from useScreenPixelCamera.
+static void drawTextPanels(void) {
+	int shown = tweenValue(textPanelsShown);
+
+	// Step 1: the header bar, 72 percent solid (22 of 31) when fully shown.
+	// (The 3D chip treats 0 as "draw outlines only", so skip it then.)
+	int headerSolid = (22 * shown) >> 12;
+	if (headerSolid >= 1) {
+		glPolyFmt(POLY_ALPHA(headerSolid) | POLY_CULL_NONE | POLY_ID(HEADER_POLYGON_ID));
+		glColor(TEXT_BACKDROP);
+		glBegin(GL_QUADS);
+		pixelVertex(0, 0);
+		pixelVertex(0, HEADER_HEIGHT);
+		pixelVertex(SCREEN_W, HEADER_HEIGHT);
+		pixelVertex(SCREEN_W, 0);
+		glEnd();
+	}
+
+	// Step 2: the fade. The texture decides how solid each row is.
+	int fadeSolid = (31 * shown) >> 12;
+	if (fadeSolid < 1) {
+		return;
+	}
+	glPolyFmt(POLY_ALPHA(fadeSolid) | POLY_CULL_NONE | POLY_ID(FADE_POLYGON_ID));
 	glBindTexture(0, fadeTexture);
 	glColor(RGB15(31, 31, 31));
 	glBegin(GL_QUADS);
@@ -866,6 +1088,56 @@ static void drawTextPanels(void) {
 	pixelVertex(SCREEN_W, SCREEN_H);
 	glTexCoord2t16(inttot16(FADE_TEXTURE_WIDTH), inttot16(0));
 	pixelVertex(SCREEN_W, TITLE_AREA_Y);
+	glEnd();
+	glBindTexture(0, 0);
+}
+
+// ---------------------------------------------------------------- the splash
+
+// The dark see-through veil that hangs over the park during the splash. It is
+// one big rectangle just in front of the wheel's hub and just behind its bulbs,
+// so it darkens everything except the bulbs (and the tiles, which are hidden then).
+static void drawVeil(void) {
+	int solid = tweenValue(veilSolid);
+	if (solid < 1) {
+		return;   // the 3D chip treats 0 as "draw outlines only", so skip it
+	}
+	glPolyFmt(POLY_ALPHA(solid) | POLY_CULL_NONE | POLY_ID(VEIL_POLYGON_ID));
+	drawQuad(0, 0, WHEEL_Z + UNITS(0.1), UNITS(16), UNITS(12), VEIL_COLOR);
+}
+
+// One word of the logo: its 256x32 picture, with its middle on screen pixel
+// (128, middleY). 'size' is 4096 for full size, where every pixel of the
+// picture lands on exactly one screen pixel, so the letters stay sharp.
+// 'solid' is 0 (gone) to 31. Needs the camera from useScreenPixelCamera.
+static void drawLogoWord(int texture, int middleY, int size, int solid) {
+	if (solid < 1) {
+		return;   // the 3D chip treats 0 as "draw outlines only", so skip it
+	}
+	// Step 1: where its corners go, in 64ths of a pixel (it can be scaled, so
+	// they do not always land on whole pixels).
+	int halfWidth = mulf32(ROW_CANVAS_WIDTH / 2 * 64, size);
+	int halfHeight = mulf32(ROW_CANVAS_HEIGHT / 2 * 64, size);
+	int middleX = SCREEN_W / 2 * 64;
+	int left = middleX - halfWidth;
+	int right = middleX + halfWidth;
+	int top = middleY * 64 - halfHeight;
+	int bottom = middleY * 64 + halfHeight;
+
+	// Step 2: draw it with the picture's own colors (a white shape shows the
+	// texture as it is).
+	glPolyFmt(POLY_ALPHA(solid) | POLY_CULL_NONE | POLY_ID(LOGO_POLYGON_ID));
+	glBindTexture(0, texture);
+	glColor(RGB15(31, 31, 31));
+	glBegin(GL_QUADS);
+	glTexCoord2t16(inttot16(0), inttot16(0));
+	finePixelVertex(left, top);
+	glTexCoord2t16(inttot16(0), inttot16(ROW_CANVAS_HEIGHT));
+	finePixelVertex(left, bottom);
+	glTexCoord2t16(inttot16(ROW_CANVAS_WIDTH), inttot16(ROW_CANVAS_HEIGHT));
+	finePixelVertex(right, bottom);
+	glTexCoord2t16(inttot16(ROW_CANVAS_WIDTH), inttot16(0));
+	finePixelVertex(right, top);
 	glEnd();
 	glBindTexture(0, 0);
 }
@@ -1050,7 +1322,22 @@ void sceneStep(const std::vector<int>& visibleGames, int selectedIndex, bool hel
 	tweenStep(tileDip);
 	tweenStep(launchFly);
 
-	// Step 5: the fireworks.
+	// Step 5: the boot splash: the logo, the veil, the panels behind the text,
+	// and the tiles dropping onto the wheel. Once the last tile has landed,
+	// the drop is over.
+	tweenStep(logoSize);
+	tweenStep(logoSolid);
+	tweenStep(menuWordSolid);
+	tweenStep(veilSolid);
+	tweenStep(textPanelsShown);
+	if (dropFrame >= 0) {
+		dropFrame = dropFrame + 1;
+		if (dropFrame >= DROP_TOTAL_FRAMES) {
+			dropFrame = -1;
+		}
+	}
+
+	// Step 6: the fireworks.
 	updateFireworks();
 }
 
@@ -1069,7 +1356,10 @@ void sceneTileHome(void) {
 	tweenAim(launchFly, 0, HOME_FRAMES, EASE_OUT_CUBIC);
 }
 
-void sceneArrive(const std::vector<int>& visibleGames, int selectedIndex) {
+// Puts the wheel on the selected game with nothing moving, and that game's
+// tile already fully selected. Used when the menu comes back from a game, and
+// when the splash has found the games.
+static void standOnSelectedGame(const std::vector<int>& visibleGames, int selectedIndex) {
 	int gameCount = visibleGames.size();
 
 	// Step 1: the wheel stands still on the selected game (the same spot
@@ -1097,8 +1387,12 @@ void sceneArrive(const std::vector<int>& visibleGames, int selectedIndex) {
 		tilePops[0].gameNumber = selectedGame;
 		tweenSet(tilePops[0].amount, UNITS(1));
 	}
+}
 
-	// Step 3: the selected tile starts a little small and a little far away.
+void sceneArrive(const std::vector<int>& visibleGames, int selectedIndex) {
+	// Step 1: the wheel stands on the selected game, its tile already selected.
+	standOnSelectedGame(visibleGames, selectedIndex);
+	// Step 2: the selected tile starts a little small and a little far away.
 	tweenSet(tileDip, ARRIVE_DIP);
 }
 
@@ -1109,6 +1403,65 @@ void sceneTilePop(void) {
 void sceneSwingGondolas(void) {
 	gondolaSwing = ARRIVE_SWING;
 	gondolaSwingSpeed = 0;
+}
+
+void sceneSplashStart(void) {
+	// Step 1: the dark veil hangs over the park, and the panels behind the
+	// text are gone.
+	tweenSet(veilSolid, VEIL_SOLID);
+	tweenSet(textPanelsShown, 0);
+	// Step 2: the wheel is empty, and all its bulbs are off.
+	tilesHidden = true;
+	splashLitBulbs = 0;
+	// Step 3: "ZACH JAKE" pops in, shooting a little past its full size and
+	// coming back. "MENU" waits for sceneSplashShowMenuWord.
+	tweenSet(logoSolid, 31);
+	tweenStart(logoSize, LOGO_START_SIZE, UNITS(1), LOGO_POP_FRAMES, EASE_OUT_BACK);
+	tweenSet(menuWordSolid, 0);
+}
+
+void sceneSplashShowMenuWord(void) {
+	tweenStart(menuWordSolid, 0, 31, MENU_WORD_FADE_FRAMES, LINEAR);
+}
+
+void sceneSplashBulbs(int litCount) {
+	// keep it between none and all of the bulbs on the lower half
+	if (litCount < 0) {
+		litCount = 0;
+	}
+	if (litCount > SPLASH_BULB_COUNT) {
+		litCount = SPLASH_BULB_COUNT;
+	}
+	splashLitBulbs = litCount;
+}
+
+void sceneSplashGamesFound(const std::vector<int>& visibleGames, int selectedIndex) {
+	// The tiles stay hidden (sceneSplashStart hid them), but drawTiles still
+	// loads their icons, one per frame, until sceneDropTiles shows them.
+	standOnSelectedGame(visibleGames, selectedIndex);
+}
+
+void sceneSplashEnd(void) {
+	// Step 1: the logo fades out and the veil lifts, from wherever they are.
+	tweenAim(logoSolid, 0, LOGO_FADE_FRAMES, LINEAR);
+	tweenAim(menuWordSolid, 0, LOGO_FADE_FRAMES, LINEAR);
+	tweenAim(veilSolid, 0, VEIL_LIFT_FRAMES, LINEAR);
+	// Step 2: the bulbs blink as usual again.
+	splashLitBulbs = -1;
+}
+
+void sceneDropTiles(int selectedIndex) {
+	tilesHidden = false;
+	dropCenter = selectedIndex;
+	dropFrame = 0;
+}
+
+void sceneShowTextPanels(void) {
+	tweenAim(textPanelsShown, UNITS(1), PANELS_FADE_FRAMES, EASE_OUT_CUBIC);
+}
+
+int sceneTextPanelsShown(void) {
+	return tweenValue(textPanelsShown);
 }
 
 // ---------------------------------------------------------------- one frame
@@ -1140,9 +1493,15 @@ void sceneDraw(const std::vector<int>& visibleGames) {
 	drawTiles(visibleGames);
 
 	// Step 3: see-through shapes. The 3D chip draws these after all the solid
-	// ones, in the order they are sent.
+	// ones, in the order they are sent: the splash's veil, the glow, then the
+	// panels behind the text and the splash's logo, which both use a flat
+	// camera that works in screen pixels.
+	drawVeil();
 	drawGlow();
+	useScreenPixelCamera();
 	drawTextPanels();
+	drawLogoWord(logoTexture, LOGO_MIDDLE_Y, tweenValue(logoSize), tweenValue(logoSolid));
+	drawLogoWord(menuWordTexture, MENU_WORD_MIDDLE_Y, UNITS(1), tweenValue(menuWordSolid));
 
 	// Step 4: hand the finished frame to the 3D chip. It shows up at the next screen refresh.
 	glFlush(GL_TRANS_MANUALSORT);

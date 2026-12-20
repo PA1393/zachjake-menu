@@ -71,3 +71,5 @@ void drawGameArt(Canvas c, int x, int y, Game& g, int scale);
 
 // Fades both screens with the master brightness.
 void setScreenFade(int level);  // -16 = black, 0 = normal, 16 = white
+// Fades the top screen's text layer over the 3D scene behind it.
+void setTopTextSolid(int level);  // 0 = invisible, 16 = solid

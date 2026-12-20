@@ -24,6 +24,14 @@
 //    mostly see-through and holds the tabs, the three buttons and the
 //    "no games" message. Only the rows of it that change get repainted.
 //
+// The boot splash uses the same layers. The loading dots and "STARTING UP"
+// are painted on the BOTTOM canvas, inside the list area, and the window
+// switches the canvas off outside the list area, which hides the tabs and the
+// buttons. Everything else keeps getting painted as usual, unseen, so it is
+// all ready when the splash hands off. Fading is done by the 2D chip: it can
+// mix the whole canvas layer with the striped layer behind it, from fully
+// see-through to solid, and the list's sprites are made less solid to match.
+//
 // The sizes, positions and colors come from drawBottomScreen in
 // prototype/index.html, so the two can be compared side by side.
 //
@@ -60,6 +68,7 @@ static const u16 TEXT_COLOR = col(255, 246, 224);            // #fff6e0
 static const u16 DIM_TEXT_COLOR = col(179, 166, 217);        // #b3a6d9
 static const u16 WHITE = col(255, 255, 255);                 // #ffffff
 static const u16 ICON_BACK_COLOR = col(20, 14, 43);          // #140e2b, shows where an icon is see-through
+static const u16 DOT_OFF_COLOR = col(72, 58, 124);           // #483a7c, a loading dot that is not lit yet
 
 // ---------------------------------------------------------------- sizes and places
 
@@ -164,6 +173,20 @@ static const int HIGHLIGHT_FRAMES = 7;
 static const int BUTTON_PRESS_FULL = 256;
 static const int BUTTON_PRESS_DROP = 20;
 
+// The boot splash: a row of 7 loading dots, 7x7 pixels each, one every 13
+// pixels, with "STARTING UP" under them (the prototype's numbers).
+static const int SPLASH_DOT_COUNT = 7;
+static const int SPLASH_DOT_SIZE = 7;
+static const int SPLASH_FIRST_DOT_X = 86;
+static const int SPLASH_DOT_SPACING = 13;
+static const int SPLASH_DOT_Y = 92;
+static const int SPLASH_WORDS_Y = 105;   // the top of the words
+// At the hand off the dots and words fade out in 8 frames, then the menu fades in over 18.
+static const int SPLASH_FADE_OUT_FRAMES = 8;
+static const int MENU_FADE_IN_FRAMES = 18;
+// How solid the canvas layer is, as a tween value: 4096 = solid, 0 = invisible.
+static const int FULLY_SOLID = 4096;
+
 // The selection bar is the accent color mixed with white, pulsing:
 // 18 percent white on average, give or take 12 (46 and 31 out of 256).
 static const int BAR_WHITE_AVERAGE = 46;
@@ -246,6 +269,20 @@ struct RowSlot {
 	bool favorite;        // painted with a star
 };
 static RowSlot rowSlots[ROW_SLOTS];
+
+// Where the boot splash is.
+enum SplashPhase {
+	NO_SPLASH,           // the menu shows as normal (also when coming back from a game)
+	SPLASH_SHOWING,      // only the dots and the words show
+	SPLASH_FADING_OUT    // the dots and the words are fading out, the menu comes next
+};
+static SplashPhase splashPhase = NO_SPLASH;
+static int litDots = 0;            // how many loading dots should be lit
+static int paintedLitDots = 0;     // how many are lit on the canvas right now
+// How solid the canvas layer is, from 0 (invisible) to FULLY_SOLID. The list's
+// sprites follow it too once the splash is over. bottomInit parks it at
+// FULLY_SOLID, so without a splash everything is simply solid.
+static Tween canvasSolidness;
 
 // ---------------------------------------------------------------- small helpers
 
@@ -490,8 +527,10 @@ void bottomInit(void) {
 
 	// Step 3: window 0 covers the list area. Each window has a set of switches
 	// saying which layers show inside it: bits 0 to 3 are background layers
-	// 0 to 3, bit 4 is the sprites, and bit 5 lets see-through sprites blend
-	// with what is behind them. Outside the window only layers 0 and 3 show.
+	// 0 to 3, bit 4 is the sprites, and bit 5 lets things that are not fully
+	// solid blend with what is behind them. Outside the window only layers 0
+	// and 3 show, and blending is on there too, so the tabs and the buttons
+	// can fade. (The boot splash switches layer 3 off outside the window for a while.)
 	// The window's right and bottom edges are the first column and row NOT
 	// covered. Its right edge can only go up to 255, so the last column of the
 	// screen is left out (nothing is drawn there anyway).
@@ -500,13 +539,23 @@ void bottomInit(void) {
 	SUB_WIN0_Y0 = LIST_TOP;
 	SUB_WIN0_Y1 = LIST_TOP + LIST_HEIGHT;
 	SUB_WIN_IN = BIT(0) | BIT(3) | BIT(4) | BIT(5);
-	SUB_WIN_OUT = BIT(0) | BIT(3);
+	SUB_WIN_OUT = BIT(0) | BIT(3) | BIT(5);
 	windowEnableSub(WINDOW_0);
 
-	// Step 4: blending. Sprites that are not fully solid mix with the layer
-	// right behind them if that layer is on this list, and only the striped
-	// layer is. A 16-bit sprite's own "alpha" number says how solid it is.
-	REG_BLDCNT_SUB = BLEND_ALPHA | BLEND_DST_BG0;
+	// Step 4: blending. Two things can mix with the striped layer behind them:
+	// - Sprites that are not fully solid. A 16-bit sprite's own "alpha" number
+	//   says how solid it is.
+	// - The whole canvas layer (layer 3). How solid it is comes from the
+	//   REG_BLDALPHA_SUB register, which bottomDraw sets every frame. It is
+	//   fully solid except while the boot splash fades.
+	// The canvas only mixes where the layer right behind it is the striped
+	// layer, so over a sprite it stays as it is.
+	REG_BLDCNT_SUB = BLEND_ALPHA | BLEND_SRC_BG3 | BLEND_DST_BG0;
+	tweenSet(canvasSolidness, FULLY_SOLID);
+	// Start the register out on "all canvas (16 of 16), no striped layer", for
+	// anything that shows on the canvas before the first bottomDraw (the "No SD
+	// card" message). Left at zero, the canvas would come out black.
+	REG_BLDALPHA_SUB = 16;
 }
 
 void bottomSetTabs(const std::vector<std::string>& names) {
@@ -604,6 +653,9 @@ void bottomStep(int currentTab, int selectedIndex, int gameCount) {
 			buttonPress[button] = 0;
 		}
 	}
+
+	// The boot splash's fades (nothing moves here when there is no splash).
+	tweenStep(canvasSolidness);
 }
 
 // ---------------------------------------------------------------- one frame: sprite positions
@@ -616,21 +668,35 @@ static void showStrip(int firstSprite, const Strip& strip, int y, int alpha) {
 	}
 }
 
+// A sprite's solidness (1 to 15) made weaker while the list fades in.
+// 'listShown' goes from 0 (not shown) to FULLY_SOLID (shown as normal).
+// It never goes below 1, because an alpha of 0 would hide the sprite.
+static int fadedAlpha(int alpha, int listShown) {
+	int faded = (alpha * listShown + FULLY_SOLID / 2) / FULLY_SOLID;
+	if (faded < 1) {
+		faded = 1;
+	}
+	return faded;
+}
+
 // Puts every sprite where it belongs this frame. This only writes a copy of
 // the sprite table in normal memory; oamUpdate sends it to the 2D chip.
-static void placeSprites(const std::vector<int>& visibleGames, int selectedIndex, int scrollPixels) {
+// 'listShown' says how much of the list shows, from 0 (none) to FULLY_SOLID (all).
+static void placeSprites(const std::vector<int>& visibleGames, int selectedIndex, int scrollPixels, int listShown) {
 	int gameCount = visibleGames.size();
 
 	// Step 1: hide them all, then show only the ones needed.
 	oamClear(&oamSub, 0, SPRITES_USED);
-	if (gameCount == 0) {
+	if (gameCount == 0 || listShown == 0) {
 		return;
 	}
+	int solidAlpha = fadedAlpha(SOLID_ALPHA, listShown);
+	int panelAlpha = fadedAlpha(PANEL_ALPHA, listShown);
 
 	// Step 2: the selection bar.
 	int barTop = LIST_TOP + pixels(tweenValue(barPosition)) - scrollPixels;
 	if (barTop > -ROW_CANVAS_HEIGHT && barTop < SCREEN_H) {
-		showStrip(FIRST_BAR_SPRITE, barStrip, barTop, SOLID_ALPHA);
+		showStrip(FIRST_BAR_SPRITE, barStrip, barTop, solidAlpha);
 	}
 
 	// Step 3: the rows in the list area (at most 5).
@@ -647,7 +713,7 @@ static void placeSprites(const std::vector<int>& visibleGames, int selectedIndex
 		// The dim panel behind the row. The selected row has one too: the bar
 		// is in front of it and has the same shape, so it hides the panel once
 		// it gets there, and until then the row does not sit on bare stripes.
-		showStrip(FIRST_PANEL_SPRITE + slot * STRIP_PIECES, panelStrip, top, PANEL_ALPHA);
+		showStrip(FIRST_PANEL_SPRITE + slot * STRIP_PIECES, panelStrip, top, panelAlpha);
 
 		// The text and icon, if the slot holds this row's game. Otherwise the
 		// slot is still waiting for its new pictures, and stays hidden this frame.
@@ -655,12 +721,12 @@ static void placeSprites(const std::vector<int>& visibleGames, int selectedIndex
 		// stay up for the one frame until they are repainted.)
 		RowSlot& rowSlot = rowSlots[slot];
 		if (rowSlot.row == row && rowSlot.gameNumber == visibleGames[row]) {
-			showStrip(FIRST_ROW_SPRITE + slot * STRIP_PIECES, rowSlot.text, top, SOLID_ALPHA);
+			showStrip(FIRST_ROW_SPRITE + slot * STRIP_PIECES, rowSlot.text, top, solidAlpha);
 			int iconY = top + ROW_ICON_Y;
 			if (selected) {
 				iconY = iconY - iconHop;
 			}
-			oamSet(&oamSub, FIRST_ICON_SPRITE + slot, ROW_ICON_X, iconY, SPRITE_PRIORITY, SOLID_ALPHA,
+			oamSet(&oamSub, FIRST_ICON_SPRITE + slot, ROW_ICON_X, iconY, SPRITE_PRIORITY, solidAlpha,
 			       SpriteSize_32x32, SpriteColorFormat_Bmp, rowSlot.icon, -1, false, false, false, false, false);
 		}
 	}
@@ -786,15 +852,45 @@ static void paintEmptyMessage(bool show) {
 	emptyMessageShown = show;
 }
 
+// How many rows of the canvas the splash's dots and words cover, counted from SPLASH_DOT_Y.
+static int splashHeight(void) {
+	return SPLASH_WORDS_Y + fontHeight(SMALL) - SPLASH_DOT_Y;
+}
+
+// Paints the splash's 7 loading dots, the first 'litCount' of them lit.
+static void paintSplashDots(int litCount) {
+	for (int dot = 0; dot < SPLASH_DOT_COUNT; dot++) {
+		u16 color = DOT_OFF_COLOR;
+		if (dot < litCount) {
+			color = ACCENT_COLOR;
+		}
+		fillRect(BOTTOM, SPLASH_FIRST_DOT_X + dot * SPLASH_DOT_SPACING, SPLASH_DOT_Y, SPLASH_DOT_SIZE, SPLASH_DOT_SIZE, color);
+	}
+	paintedLitDots = litCount;
+}
+
 // ---------------------------------------------------------------- one frame
 
 void bottomDraw(int currentTab, const std::vector<int>& visibleGames, int selectedIndex) {
 	int scrollPixels = pixels(tweenValue(listScroll));
 
+	// How much of the list shows: none while the boot splash is up or its dots
+	// are fading out, then it fades in together with the canvas.
+	int listShown = tweenValue(canvasSolidness);
+	if (splashPhase != NO_SPLASH) {
+		listShown = 0;
+	}
+	// How solid the canvas layer is, out of 16 (the 2D chip counts in 16ths).
+	int canvasSixteenths = (tweenValue(canvasSolidness) * 16 + FULLY_SOLID / 2) / FULLY_SOLID;
+
 	// Part 1: the quick changes, done first so they land while the screen is
-	// between two pictures: slide the striped layer, and move the sprites.
+	// between two pictures: slide the striped layer, set how solid the canvas
+	// is, and move the sprites. The blend register takes two amounts out of 16:
+	// how much of the canvas shows (low bits), and how much of the striped
+	// layer behind it (bits 8 and up).
 	REG_BG0HOFS_SUB = (STRIPE_REPEAT - stripeShift) % STRIPE_REPEAT;
-	placeSprites(visibleGames, selectedIndex, scrollPixels);
+	REG_BLDALPHA_SUB = canvasSixteenths | ((16 - canvasSixteenths) << 8);
+	placeSprites(visibleGames, selectedIndex, scrollPixels, listShown);
 	oamUpdate(&oamSub);
 
 	// Part 2: repaint whatever changed. Most frames this is little or nothing.
@@ -825,7 +921,32 @@ void bottomDraw(int currentTab, const std::vector<int>& visibleGames, int select
 		gfxFlushRows(BOTTOM, BUTTON_Y, BUTTON_HEIGHT);
 	}
 
-	bool listIsEmpty = visibleGames.empty();
+	// The boot splash: light the loading dots that main.cpp asked for. This is
+	// only 7 small squares, so it can happen on any frame.
+	if (splashPhase != NO_SPLASH && litDots != paintedLitDots) {
+		paintSplashDots(litDots);
+		gfxFlushRows(BOTTOM, SPLASH_DOT_Y, SPLASH_DOT_SIZE);
+	}
+
+	// When the dots and words have faded out, hand the screen to the menu.
+	if (splashPhase == SPLASH_FADING_OUT && tweenDone(canvasSolidness)) {
+		// Step 1: wipe the dots and the words off the canvas.
+		fillRect(BOTTOM, 0, SPLASH_DOT_Y, SCREEN_W, splashHeight(), SEE_THROUGH);
+		gfxFlushRows(BOTTOM, SPLASH_DOT_Y, splashHeight());
+		// Step 2: show the canvas outside the list area again, with blending
+		// on, so the tabs and the buttons fade in. (The canvas is invisible
+		// right now, so switching it back on does not show anything yet.)
+		SUB_WIN_OUT = BIT(0) | BIT(3) | BIT(5);
+		// Step 3: the splash is over. The tabs, the list and the buttons were
+		// painted unseen all along, so they all fade in together now.
+		splashPhase = NO_SPLASH;
+		tweenStart(canvasSolidness, 0, FULLY_SOLID, MENU_FADE_IN_FRAMES, EASE_OUT_CUBIC);
+	}
+
+	// The "no games" message waits until the splash is over: before the SD
+	// card has been scanned the list is empty, but that does not mean there
+	// are no games.
+	bool listIsEmpty = visibleGames.empty() && splashPhase == NO_SPLASH;
 	if (listIsEmpty != emptyMessageShown) {
 		paintEmptyMessage(listIsEmpty);
 		gfxFlushRows(BOTTOM, EMPTY_MESSAGE_Y, fontHeight(SMALL));
@@ -896,4 +1017,49 @@ void bottomRedraw(void) {
 		rowSlots[slot].row = -1;
 		rowSlots[slot].gameNumber = -1;
 	}
+}
+
+// ---------------------------------------------------------------- the boot splash
+
+void bottomSplashStart(void) {
+	// Step 1: during the splash only the list area of the canvas shows, so
+	// make it see-through, then paint the dots (all off) and the words in it,
+	// and copy it to the screen.
+	fillRect(BOTTOM, 0, LIST_TOP, SCREEN_W, LIST_HEIGHT, SEE_THROUGH);
+	emptyMessageShown = false;
+	litDots = 0;
+	paintSplashDots(0);
+	setTextBackdrop(BOTTOM, backgroundColorAt(SPLASH_WORDS_Y + fontHeight(SMALL) / 2));
+	drawTextCentered(BOTTOM, SCREEN_W / 2, SPLASH_WORDS_Y, "STARTING UP", SMALL, DIM_TEXT_COLOR);
+	gfxFlushRows(BOTTOM, LIST_TOP, LIST_HEIGHT);
+
+	// Step 2: outside the list area, show only the striped layer. That hides
+	// the tabs and the buttons, so they can be painted at any time, unseen.
+	SUB_WIN_OUT = BIT(0);
+
+	// Step 3: the dots and the words start fully solid.
+	tweenSet(canvasSolidness, FULLY_SOLID);
+	splashPhase = SPLASH_SHOWING;
+}
+
+void bottomSplashDots(int litCount) {
+	// Only remember the number. bottomDraw paints the dots when it changes.
+	if (litCount < 0) {
+		litCount = 0;
+	}
+	if (litCount > SPLASH_DOT_COUNT) {
+		litCount = SPLASH_DOT_COUNT;
+	}
+	litDots = litCount;
+}
+
+void bottomSplashEnd(void) {
+	// Without a running splash there is nothing to hand off.
+	if (splashPhase != SPLASH_SHOWING) {
+		return;
+	}
+	// The dots and the words fade out. When they are gone, bottomDraw
+	// wipes them and fades the menu in.
+	splashPhase = SPLASH_FADING_OUT;
+	tweenStart(canvasSolidness, FULLY_SOLID, 0, SPLASH_FADE_OUT_FRAMES, LINEAR);
 }

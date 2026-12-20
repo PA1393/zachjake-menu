@@ -38,6 +38,17 @@ This is the most important one. Spend the most time here.
 - Fade from white over 24 frames, ease-out.
 - The tile grows from 0.9 to full size with ease-out back over frames 8 to 20, and the gondolas get a gentle swing.
 
+## 4. Boot splash (about 120 frames)
+
+Only when the DSi is switched on. Coming back from a game never shows it (see part 3).
+
+- It starts from white, because the screens are already white while the DSi loads the menu. Both screens fade in from white over 20 frames, ease-out.
+- Frames 0 to 24: the "ZACH JAKE" logo pops in on the top screen, growing from 0.8 to full size with ease-out back. "MENU" appears under it.
+- Frames 24 to 84: hold. The Ferris wheel's bulbs light up one by one behind the logo, and the loading dots on the bottom screen light up one by one.
+- Frames 84 to 120: hand off to the menu. The logo fades out and the game tiles drop onto the wheel with a small bounce, 2 frames apart.
+- Any button skips it after frame 30.
+- The menu looks for games on the SD card during the splash. If that takes longer than the splash, the bulbs and dots keep going until it is done, then the hand off starts.
+
 ## Choices the rules leave open
 
 The rules above do not say these, so they were picked while building. Change them freely.
@@ -47,7 +58,7 @@ Selection move:
 - The wheel goes 2.5 degrees past its slot. The settle back uses ease-in-out cubic.
 - The highlight on the bottom screen takes 7 frames. The list scrolls with the same 7 frames and the same curve, so the bar does not wobble while the list moves under it.
 - The dark panel behind a row stays there when the row gets selected. The bar covers it when it arrives.
-- After a tab change the wheel starts 1.5 slots to the side and turns in over 18 frames. When the menu opens it starts 3 slots to the side and turns in over 36 frames. (The splash round may change the second one.)
+- After a tab change the wheel starts 1.5 slots to the side and turns in over 18 frames. (When the menu opens after the splash, the wheel stands still and the tiles drop onto it, see the boot splash below.)
 - The gondolas swing about the top of their hanger bar, not about their middle.
 - The glow sits behind the selected game's tile and grows in with it.
 
@@ -58,6 +69,24 @@ Launch:
 - B calls the launch off until the screens are fully white (frame 42). The tile goes home and the screens fade back in 8 frames. Every other button and tap is ignored during the launch, so the game that was picked is the one that starts.
 - If the game cannot be started, the screens fade back from white in 12 frames and then the "Couldn't start" message shows.
 - The top screen's text and its dark panels stay in front of the flying tile, like in the prototype.
+
+Boot splash:
+
+- What is behind the logo: the park itself, under a dark veil (the prototype's splash color, about 68 percent solid). The wheel is empty. Its bulbs sit in front of the veil, so they shine at full brightness. The bottom screen keeps its striped background.
+- The logo is the big font at its natural size with 2 extra pixels between letters, so it stays sharp. It sits inside the wheel (rows 48 to 79), with "MENU" in the small font under it. "MENU" fades in over frames 16 to 24.
+- 13 bulbs are on screen. They light from the left end of the rim round the bottom to the right end, one every 4 frames. The 7 dots light one every 8 frames. Both start at frame 28 and finish at frame 76, then stay lit for 8 frames.
+- If the menu is still looking for games at frame 84, the bulbs and dots go dark and start over, every 60 frames. The hand off starts 10 frames after the games are found, wherever the round is. Those 10 frames are for loading the game icons and painting the list rows unseen, so nothing pops in.
+- Looking for games starts at frame 12, when the logo has reached its size. Reading the SD card cannot be paused to draw a frame, so the splash only gets a turn between two folders. On a slow card it may skip frames then. The timing stays right, because the splash counts screen refreshes.
+- Skipping: a press or a tap at any time during the splash is remembered, and the hand off starts at frame 30 at the earliest. The press does nothing else (A does not start a game). A button already held when the menu starts does not count.
+- The hand off, counted from its own start (frame 84, or the skip):
+  - Frame 0: the logo fades out over 8 frames, the veil lifts over 18, and the bulbs go back to blinking. On the bottom screen the dots fade out over 8 frames, then the tabs, the list and the buttons fade in over 18.
+  - Frame 4: the tiles drop from above the screen (5.5 units up), 14 frames each. The selected game's tile goes first, then the ones next to it, left and right in turns. The glow comes in with the selected tile.
+  - Frame 10: the top screen's text and the dark panels behind it fade in over 18 frames, and the title slides in.
+  - Frame 12: the selected tile has landed, and the gondolas get the same gentle 3 degree swing as on a return from a game.
+  - Frame 36: done.
+- The wheel stands still during the hand off. Before the splash round it started 3 slots to the side and turned in.
+- Buttons work during the hand off. Only the settings screen and the sorting message wait until it is over, because they paint over both screens.
+- With no SD card there is no splash: the screens go straight from white to the empty park and the "No SD card" message.
 
 Return from a game:
 
@@ -83,3 +112,12 @@ Return from a game:
 - **The menu waits 10 frames under full white before the fade starts**, so the whole return is about 34 frames, not 30. The top screen loads one game icon per frame and the bottom screen paints one list row per frame. Without the wait, icons and rows popped in during the fade.
 - **Both screens are white from the menu's very first instruction**, before it knows whether a game just exited (it has to read the SD card to find out). The first version only went white after reading the card, and the film showed about 8 black frames between the white the DSi shows while loading and the menu's own white. The price: on a normal power-on in the emulator, the screens are white for a few frames before the splash goes to black. On a real DSi the screens should already be white while the menu loads, but that is not tested. The splash round should make the new splash start from white.
 - **The tile's overshoot is small.** Ease-out back shoots about 10 percent past the end of a move, and this move is only from 0.9 to 1.0, so the tile goes about 1 percent over its size. It reads as a soft pop. For a bigger pop, start the tile smaller.
+
+Boot splash:
+
+- **The logo sits 20 pixels higher than in the prototype.** At the prototype's height it sat on the wheel's bottom rim, and "MENU" was on top of the bulbs. Now both words are inside the wheel and the bulbs light up around them.
+- **The tiles' bounce is smaller than plain ease-out back.** Ease-out back goes 10 percent past the end, and 10 percent of a 5.5 unit drop put the selected tile 14 pixels below its place, into the title. The drop now mixes 3 parts ease-out back with 1 part plain ease-out. Measured: the selected tile goes 7 pixels below its place and is back 6 frames later.
+- **The logo fades out in 8 frames, not 12.** At 12 it was still half there when the first tile fell through it.
+- **Looking for games starts at frame 12, not at frame 24.** Starting with the hold, the earliest skip came out at frame 37 (3 frames of looking plus the 10 frames to get ready). Now a skip lands on frame 30.
+- **The unlit dots are lighter than the prototype's** (#483a7c, not #2a2350). The prototype's color could not be seen on the striped purple background.
+- Measured on film in melonDS, counted from the first frame of the fade: logo at full width by frame 12, first bulb and dot at 28, last at 76, hand off at 84, the selected tile reaches its place at 94, is at the bottom of its bounce at 96 and back in place at 102. Both screens' text is fully faded in by 112. The fade from white looks finished at frame 14, because ease-out does most of its work early. With a skip, the hand off starts on frame 30. With looking for games slowed down to about 2 seconds as a test, the bulbs and dots went round twice, started a third round, and the hand off came 10 frames after the games were found.

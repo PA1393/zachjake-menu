@@ -47,6 +47,36 @@ void sceneTilePop(void);
 // Gives the gondolas a gentle swing that dies down by itself.
 void sceneSwingGondolas(void);
 
+// The boot splash (main.cpp runs it; docs/feel.md, "4. Boot splash").
+// Starts the splash: a dark veil hangs over the park, the wheel is empty with all
+// its bulbs off, the dark panels behind the text are gone, and the "ZACH JAKE"
+// logo pops in over 24 frames (from 0.8 of its size to full size, with ease-out back).
+// Call it once, before the first sceneStep.
+void sceneSplashStart(void);
+// Splash frame 16: the word "MENU" fades in under the logo over 8 frames.
+void sceneSplashShowMenuWord(void);
+// Says how many of the wheel's bulbs are lit. 13 bulbs are on screen; they are
+// counted from the left end of the rim, down round the bottom, to the right end.
+void sceneSplashBulbs(int litCount);
+// The games have been found: the wheel stands on the selected game with nothing
+// moving (like sceneArrive, but the selected tile is at its full size). The tiles
+// stay hidden, and their icons load unseen, until sceneDropTiles.
+// Call it right after the game list is rebuilt (after sceneForgetIcons).
+void sceneSplashGamesFound(const std::vector<int>& visibleGames, int selectedIndex);
+// Hand off frame 0: the logo and "MENU" fade out over 8 frames, the veil lifts
+// over 18 frames, and the bulbs go back to their normal blinking.
+void sceneSplashEnd(void);
+// Hand off frame 4: the tiles drop onto the wheel from above the screen, each
+// with a small bounce, 2 frames apart. The selected game's tile goes first, then
+// the ones next to it, left and right in turns. 'selectedIndex' is the same as
+// for sceneStep.
+void sceneDropTiles(int selectedIndex);
+// Hand off frame 10: the dark panels behind the text fade in over 18 frames.
+void sceneShowTextPanels(void);
+// How far the panels behind the text have faded in: 0 = gone, 4096 = fully there.
+// main.cpp fades the text layer by the same amount.
+int sceneTextPanelsShown(void);
+
 // Draws one frame of the scene.
 // 'visibleGames' holds the game numbers shown in the current tab.
 void sceneDraw(const std::vector<int>& visibleGames);

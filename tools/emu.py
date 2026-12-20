@@ -10,6 +10,9 @@
 #   python3 tools/emu.py tap 128 96      tap the touch screen at DS pixel 128,96 (do this
 #                                        once first: it also puts the mouse over the window,
 #                                        which is what makes key presses reach melonDS)
+#   python3 tools/emu.py hover           only put the mouse over the window, without tapping.
+#                                        Use this instead of 'tap' while the boot splash is
+#                                        showing, because a tap skips the splash.
 #   python3 tools/emu.py key Down        tap a key (X key name: Down, Return, x, z, ...)
 #   python3 tools/emu.py shot out.png    save a 256x384 picture of the two DS screens
 #   python3 tools/emu.py film dir 1.5    record 1.5 seconds at 60 frames a second into the
@@ -108,6 +111,10 @@ elif command == "key":
     x11.XFlush(display)
     time.sleep(hold)
     xtst.XTestFakeKeyEvent(display, keycode, 0, 0)
+    x11.XFlush(display)
+elif command == "hover":
+    x, y, width, height = screens_box()
+    xtst.XTestFakeMotionEvent(display, 0, x + 128, y + 192 + 96, 0)
     x11.XFlush(display)
 elif command == "tap":
     x, y, width, height = screens_box()
