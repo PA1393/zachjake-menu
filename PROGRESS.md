@@ -9,26 +9,24 @@ Where the redesign stands. Read this after `CLAUDE.md` and `REDESIGN-SPEC.md`.
 - Spec step 2: 3D Night Park scene on the top screen (sky, stars, tents, wheel, game tiles with real icons).
 - Spec step 3: motion (gliding wheel, selected tile grows, bobs and glows, bulbs, stars, fireworks).
 - Spec step 4: text over the scene (header, clock, battery, title, system pill, favorite star, counter, arrows).
-- Launching a game and returning to the menu still work (tested with the hello world test app).
+- Spec step 5: the bottom screen (sliding tab pill, game list with a sliding pulsing bar and smooth scrolling, hopping icon, FAVE / MENU / PLAY buttons that shrink when pressed, slow stripes, touch).
+- The list wraps around: left on the first game goes to the last one, right on the last goes to the first. With 8 or more games the wheel takes the short way round.
+- Launching a game and returning to the menu still work, with the same game selected on return (tested with the hello world test app, started by A, by the PLAY button and by tapping the selected row).
 
 ## Not done
 
-- Step 5: bottom screen. It is still v1's look, colors and code.
 - Step 6: splash, launch animation, return fade. Right now there is only v1's splash and a simple fade into the menu.
-- Step 7: Big Picture skin, skin switching, folding the settings screen in. v1's six color themes still exist and only color the bottom screen and settings.
+- Step 7: Big Picture skin, skin switching, folding the settings screen in. v1's six color themes still exist, but now they only color the old screens: settings, popups, the splash and the "finding games" screen.
 - Step 8: sounds.
 - Step 9: `README.md`. It still describes v1 (old screenshot, old D-pad controls).
 - Nothing has run on a real DSi yet.
 
-## Open question for Pouya
-
-With 8 or more games in a tab, the wheel shows the last games to the left of the first one (like the prototype picture). Pressing left on the first game does nothing. Should it wrap around to the last game? Not answered yet.
-
 ## Where the code is
 
 - `source/scene.cpp`: everything the 3D chip draws on the top screen.
-- `source/gfx.cpp`: screen setup and 2D drawing onto "canvases" (top text layer, bottom screen, a 32x32 scratch canvas for icons).
-- `source/main.cpp`: game list, tabs, input, top screen text, the v1 bottom screen and settings.
+- `source/bottom.cpp`: everything on the bottom screen. Its header comment explains the layers.
+- `source/gfx.cpp`: screen setup and 2D drawing onto "canvases" (top text layer, bottom screen, a 32x32 scratch canvas for icons, a 256x32 one for list rows).
+- `source/main.cpp`: game list, tabs, buttons and touch, top screen text, the v1 settings screen and popups.
 - Untouched: `launch.cpp`, `library.cpp`, `nds_loader_arm9.c`, `bootloader/`, `bootstub/`, fonts.
 
 ## Changed from the spec, and why
@@ -42,14 +40,33 @@ With 8 or more games in a tab, the wheel shows the last games to the left of the
 - **Glow texture is 64x64** instead of 32x32, because the DSi cannot smooth a stretched picture.
 - **Depth gaps between flat parts are bigger** (0.05 units instead of 0.01), so the 3D chip always knows which part is in front.
 
+Bottom screen (step 5):
+
+- **It is built from layers and sprites, not redrawn each frame.** Redrawing the whole bottom screen takes more than one frame. So the stripes are a layer that slides, the list rows, bar, panels and icons are sprites that just get moved, and the tabs and buttons sit on a thin picture in front.
+- **The middle button says MENU, not LOOK.** There is only one look so far, so it opens settings (same as START). The spec allows this. Decide in step 7 whether it becomes LOOK.
+- **The RECENT tab stays** (v1 had it, the prototype does not). With every system there can be 11 tabs, more than fit, so the tab row slides sideways to keep the current tab in the middle.
+- **Fonts are v1's here too**, so the list text is bigger and rounder than the prototype's. Titles are in capitals like the prototype. The system name under the title uses the same colors as the pill on the top screen.
+- **Games without a DS icon** show the system badge shrunk to 24x24. The letters on it get a bit rough at that size.
+- **The bar covers the dim panel it slides over.** In the prototype the panel shows through for those few frames. Not noticeable.
+- **Only one list row is repainted per frame**, and the bar and tabs wait a frame when a row is being repainted. After a tab change the rows pop in over about 4 frames. This is what keeps every frame under 100%.
+- **The pill, list and bar start in place** when the menu opens, instead of gliding in from the top-left corner like the prototype. It looks better when coming back from a game.
+- **MENU and PLAY shrink late.** The settings screen or the game takes over the screen at once, so their shrink only shows when you come back (after closing settings, or after a "couldn't start" message). FAVE shrinks right away. The launch animation in step 6 gives PLAY time to show it properly.
+
 ## Frame rate
 
-Measured in melonDS in DS mode, not on a real DSi. Hold SELECT in the menu to see the numbers live.
+Measured in melonDS in DS mode, not on a real DSi. Hold SELECT in the menu to see the numbers live. Both screens are running in all of these.
 
-- Sitting still: 60 FPS. About 11% of a frame's time is used, worst frame 38%.
-- Tapping the D-pad: about 57 FPS. Each move takes about 1.8 frames of work, so one frame is dropped per move.
-- Where a move's time goes (percent of one frame): 3D scene 15, title strip 30, v1 bottom screen redraw 120, copying the bottom screen 15.
-- The fix is step 5: stop redrawing the whole bottom screen on every move.
+| What is happening | FPS | Average frame | Worst frame |
+| --- | --- | --- | --- |
+| Sitting still | 60 | 14% | 51% |
+| Tapping the D-pad fast | 60 | 33% | 69% |
+| Holding the D-pad | 60 | 44% | 55% |
+| Changing tabs | 60 | 25% | 69% |
+
+- Percent means "of the time one frame has". Anything under 100% means no dropped frame.
+- Before step 5, tapping the D-pad gave about 57 FPS, because every move redrew the whole bottom screen (120% of a frame).
+- What the big jobs cost, in percent of one frame: 3D scene 10 to 19, title strip on the top screen 25 to 29, repainting one list row about 30, repainting the tab row about 30, repainting the bar 15.
+- The title strip is now the biggest single cost while moving. If step 6 needs more room, start there.
 
 ## Build and test
 
@@ -95,6 +112,9 @@ Emulator:
 - Copy the new `zachjake.nds` into `test-sd/zachjake/` before each run, or returning from a game loads the old menu.
 - melonDS settings are in `~/.var/app/net.kuribo64.melonDS/config/melonDS/melonDS.toml`. The SD folder goes in a top-level `[DLDI]` table. If you add `[Instance0.Something]`, add an empty `[Instance0]` line first or melonDS crashes when saving.
 - `sudo` cannot ask for a password from a background command. `xdotool` is not installed and not needed.
+- `test-sd/zachjake/settings.ini` can look like junk on the computer after melonDS is killed. That is melonDS's copy of the folder, not the menu: inside one run the menu saves and reads it fine. To start clean, delete `zachjake-test-sd.bin` and `zachjake-test-sd.bin.idx` next to `melonDS.toml` and run `tools/make_test_sd.sh` again.
+- Screenshots are over 0.1 seconds late, so short things (a button shrinking) need the tap started in the background and the shot taken at once: `(python3 tools/emu.py tap 40 165 &); python3 tools/emu.py shot out.png`.
+- Check small details by zooming in or counting pixels, not by looking at a row of small screenshots.
 
 Build and git:
 
@@ -109,3 +129,18 @@ DSi 3D:
 - Calling `glTexImage2D` again on a texture of the same size reuses its memory. That is how icon slots get new pictures.
 - Only one new icon texture is made per frame, so a slow SD card read cannot stall the animation for long.
 - The top text layer is two strips (header rows 0 to 14, title area rows 146 to 191). Redraw and copy only the strip that changed. After anything draws over the whole top screen (settings, splash), call `clearTopText()`.
+
+DSi 2D (bottom screen):
+
+- After anything paints over the whole BOTTOM canvas (settings, a popup, the scan screen), call `bottomRedraw()`. `showMenuAgain()` in main.cpp does both screens.
+- Never call `videoSetModeSub` after `bottomInit()`. It switches the sprites, the stripe layer and the window off.
+- The BOTTOM canvas only owns rows 0 to 191 of its video memory. Row 192 and below is past the end of the memory bank. Never write there.
+- A tiled layer's map has to sit in the first 62 KB of the bank. That is why the stripe layer is at the start of bank C and the canvas picture after it.
+- Sprite memory (bank D, 128 KB) is nearly full: 122 KB used. A new sprite picture needs an old one to go.
+- A 16-bit sprite's "alpha" must be 1 to 15. 0 hides the sprite. Blending inside a window only works if bit 5 of `SUB_WIN_IN` is set.
+- Each screen line can only show so many sprite pixels (about 2,100). The list uses about 1,350 at worst. melonDS does not check this, a real DSi does.
+- `bottomDraw()` must be the first thing after `swiWaitForVBlank()`, so sprites move while the screen is between pictures.
+
+Working with helpers (subagents):
+
+- A helper's private copy of the repo starts from the last pushed commit, not from local commits. Push first, or tell the helper to merge the local commit.

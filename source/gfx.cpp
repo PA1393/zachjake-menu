@@ -13,12 +13,17 @@ struct CanvasInfo {
 static u16 topPixels[SCREEN_W * SCREEN_H] ALIGN(32);
 static u16 bottomPixels[SCREEN_W * SCREEN_H] ALIGN(32);
 static u16 iconPixels[ICON_SIZE * ICON_SIZE] ALIGN(32);
+static u16 rowPixels[ROW_CANVAS_WIDTH * ROW_CANVAS_HEIGHT] ALIGN(32);
 
-static const CanvasInfo canvases[3] = {
+static const CanvasInfo canvases[4] = {
 	{topPixels, SCREEN_W, SCREEN_H},
 	{bottomPixels, SCREEN_W, SCREEN_H},
 	{iconPixels, ICON_SIZE, ICON_SIZE},
+	{rowPixels, ROW_CANVAS_WIDTH, ROW_CANVAS_HEIGHT},
 };
+
+// The color smooth text edges are mixed toward on see-through pixels, one per canvas.
+static u16 textBackdrops[4] = {TEXT_BACKDROP, TEXT_BACKDROP, TEXT_BACKDROP, TEXT_BACKDROP};
 
 // Where the TOP and BOTTOM canvases get copied to (video memory).
 static u16* screenMemory[2];
@@ -26,7 +31,13 @@ static u16* screenMemory[2];
 // Video memory plan:
 //   bank A  top screen text layer (16-bit picture)
 //   bank B  3D textures (game icons, glow)
-//   bank C  bottom screen picture
+//   bank C  bottom screen layers, 128 KB:
+//             0 KB    map of the striped layer (4 KB, see bottom.cpp)
+//            16 KB    tiles of the striped layer (9 KB, see bottom.cpp)
+//            32 KB    the BOTTOM canvas picture: 192 rows of 512 bytes fill the
+//                     last 96 KB exactly. (The layer is set up as 256x256, but
+//                     rows 192 and below are never shown or written.)
+//   bank D  bottom screen sprites (see bottom.cpp)
 //   bank F  colors for 3D textures that use a palette
 void gfxInit(void) {
 	// Top screen: layer 0 is the 3D scene, layer 3 is the text drawn over it.
@@ -39,10 +50,14 @@ void gfxInit(void) {
 	vramSetBankB(VRAM_B_TEXTURE);
 	vramSetBankF(VRAM_F_TEX_PALETTE);
 
-	// Bottom screen: one 16-bit picture.
+	// Bottom screen: layer 3 is a 16-bit picture, in front of everything else.
+	// For picture layers the 4th number counts in steps of 16 KB, so 2 puts the
+	// picture 32 KB into bank C. That keeps the first 32 KB free for bottom.cpp's
+	// striped layer, whose map has to sit in the first 62 KB.
 	videoSetModeSub(MODE_5_2D);
 	vramSetBankC(VRAM_C_SUB_BG);
-	int bottomLayer = bgInitSub(3, BgType_Bmp16, BgSize_B16_256x256, 0, 0);
+	int bottomLayer = bgInitSub(3, BgType_Bmp16, BgSize_B16_256x256, 2, 0);
+	bgSetPriority(bottomLayer, 0);  // 0 = in front
 	screenMemory[BOTTOM] = bgGetGfxPtr(bottomLayer);
 
 	lcdMainOnTop();
@@ -171,6 +186,8 @@ static const FontInfo fonts[2] = {
 
 int fontHeight(FontSize f) { return fonts[f].height; }
 
+void setTextBackdrop(Canvas c, u16 color) { textBackdrops[c] = color; }
+
 static int charWidth(char c, FontSize f) {
 	if (c < 32 || c > 126) c = '?';
 	return fonts[f].w[c - 32];
@@ -203,9 +220,9 @@ static int drawChar(Canvas s, int x, int y, char c, FontSize f, u16 color) {
 			if (px < 0 || px >= canvasWidth) continue;
 			u16& dst = b[py * canvasWidth + px];
 			// A see-through pixel has no color of its own to mix with,
-			// so mix with the dark color the 3D scene shows behind text.
+			// so mix with the color that will show behind it (see setTextBackdrop).
 			u16 under = dst;
-			if (!(under & BIT(15))) under = TEXT_BACKDROP;
+			if (!(under & BIT(15))) under = textBackdrops[s];
 			dst = mixColor(under, color, alpha[v]);
 		}
 	}
@@ -232,6 +249,23 @@ int drawText(Canvas s, int x, int y, const char* str, FontSize f, u16 color, int
 
 void drawTextCentered(Canvas s, int cx, int y, const char* str, FontSize f, u16 color) {
 	drawText(s, cx - textWidth(str, f) / 2, y, str, f, color);
+}
+
+// ---------- small pictures ----------
+
+// The star that marks a favorite game. 9x9 pixels, top-left corner at (x, y).
+void drawStar(Canvas s, int x, int y, u16 color) {
+	static const char* star[9] = {
+		"....#....", "....#....", "...###...", "#########", ".#######.",
+		"..#####..", "..##.##..", ".##...##.", ".#.....#.",
+	};
+	for (int row = 0; row < 9; row++) {
+		for (int column = 0; column < 9; column++) {
+			if (star[row][column] == '#') {
+				fillRect(s, x + column, y + row, 1, 1, color);
+			}
+		}
+	}
 }
 
 // ---------- game pictures ----------

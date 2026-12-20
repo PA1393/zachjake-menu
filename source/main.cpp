@@ -2,11 +2,14 @@
 //
 // Top screen:    a 3D night park where the games ride a Ferris wheel (scene.cpp),
 //                with the clock, battery and the selected game's name over it.
-// Bottom screen: tabs for each system, the game list, and touch buttons.
+// Bottom screen: tabs for each system, the game list, and touch buttons (bottom.cpp).
 //
-// Controls: D-pad = turn the wheel, L/R = change tab, A = play, X = favorite,
-//           Y = sort by name/recent, START = settings, B = back.
+// Controls: D-pad = turn the wheel (past the last game it comes round to the first),
+//           L/R = change tab, A = play, X = favorite, Y = sort by name/recent,
+//           START = settings, B = back.
 //           Hold SELECT to see how fast the menu is running.
+// Touch:    tap a tab to switch to it, tap a game to pick it, tap it again to play.
+//           The FAVE, MENU and PLAY buttons do the same as X, START and A.
 #include <nds.h>
 #include <stdio.h>
 #include <string.h>
@@ -14,6 +17,7 @@
 #include <algorithm>
 #include "gfx.h"
 #include "scene.h"
+#include "bottom.h"
 #include "library.h"
 #include "launch.h"
 #include "nds_loader_arm9.h"
@@ -50,12 +54,8 @@ enum { TAB_ALL = -1, TAB_FAV = -2, TAB_RECENT = -3 };
 static std::vector<int> tabs;          // tab ids: TAB_* or a system number
 static int tabIdx = 0;
 static std::vector<int> visible;       // indices into games[] for this tab
-static int sel = 0, scroll = 0;
-static int tabScrollX = 0;
+static int sel = 0;
 static bool sortRecentFirst = false;
-
-static const int ROWS = 4, ROW_H = 34, LIST_Y = 26;
-static const int BAR_Y = 164;
 
 static const char* tabName(int t) {
 	if (t == TAB_ALL) return "ALL";
@@ -70,6 +70,13 @@ static void buildTabs(void) {
 		for (auto& g : games)
 			if (g.system == s) { tabs.push_back(s); break; }
 	if (tabIdx >= (int)tabs.size()) tabIdx = 0;
+
+	// tell the bottom screen the names of the tabs, from left to right
+	std::vector<std::string> tabNames;
+	for (int i = 0; i < (int)tabs.size(); i++) {
+		tabNames.push_back(tabName(tabs[i]));
+	}
+	bottomSetTabs(tabNames);
 }
 
 static void buildList(const std::string& keepPath = "") {
@@ -98,7 +105,6 @@ static void buildList(const std::string& keepPath = "") {
 	sel = 0;
 	for (int i = 0; i < (int)visible.size(); i++)
 		if (games[visible[i]].path == want) sel = i;
-	scroll = std::max(0, std::min(sel - 1, (int)visible.size() - ROWS));
 }
 
 static Game* current(void) {
@@ -106,31 +112,23 @@ static Game* current(void) {
 	return &games[visible[sel]];
 }
 
-static void moveSel(int d) {
-	if (visible.empty()) return;
-	sel = std::max(0, std::min((int)visible.size() - 1, sel + d));
-	if (sel < scroll) scroll = sel;
-	if (sel >= scroll + ROWS) scroll = sel - ROWS + 1;
-}
-
-// ---------------------------------------------------------------- drawing helpers
-
-static void drawTriangle(Canvas s, int cx, int cy, int size, bool up, u16 c) {
-	for (int i = 0; i < size; i++) {
-		int y = up ? cy - size / 2 + i : cy + size / 2 - i;
-		fillRect(s, cx - i, y, i * 2 + 1, 1, c);
+// Moves the selection 'step' games along the list (-1 = back, 1 = forward).
+// Going past the last game comes round to the first one, and the other way too.
+static void moveSel(int step) {
+	int gameCount = visible.size();
+	if (gameCount == 0) {
+		return;
+	}
+	sel = sel + step;
+	if (sel < 0) {
+		sel = gameCount - 1;
+	}
+	if (sel >= gameCount) {
+		sel = 0;
 	}
 }
 
-static void drawStar(Canvas s, int x, int y, u16 c) {  // small 9x9 star
-	static const char* star[9] = {
-		"....#....", "....#....", "...###...", "#########", ".#######.",
-		"..#####..", "..##.##..", ".##...##.", ".#.....#.",
-	};
-	for (int j = 0; j < 9; j++)
-		for (int i = 0; i < 9; i++)
-			if (star[j][i] == '#') fillRect(s, x + i, y + j, 1, 1, c);
-}
+// ---------------------------------------------------------------- drawing helpers
 
 // Breaks text into lines that fit 'maxW' pixels
 static std::vector<std::string> wrap(const std::string& text, int maxW, FontSize f) {
@@ -298,98 +296,13 @@ static void drawTitleArea(void) {
 	drawText(TOP, 250 - textWidth(count, SMALL), 176, count, SMALL, TOP_DIM);
 
 	// Step 5: little arrows that wiggle when there are more games that way.
-	if (sel > 0) {
+	// The list wraps around, so with two or more games there are more both ways.
+	if (visible.size() > 1) {
 		drawText(TOP, 8 - arrowNudge, 158, "<", SMALL, TOP_ACCENT);
-	}
-	if (sel < (int)visible.size() - 1) {
 		drawText(TOP, 248 - textWidth(">", SMALL) + arrowNudge, 158, ">", SMALL, TOP_ACCENT);
 	}
 
 	gfxFlushRows(TOP, TITLE_AREA_Y, TITLE_AREA_HEIGHT);
-}
-
-// ---------------------------------------------------------------- bottom screen
-
-struct Button { int x, w; const char* label; };
-static const Button buttons[] = {
-	{4, 36, nullptr}, {44, 36, nullptr}, {84, 50, "FAVE"}, {138, 52, "MENU"}, {194, 58, "PLAY"},
-};
-
-static int tabX(int i) {  // x position of tab i before scrolling
-	int x = 4;
-	for (int j = 0; j < i; j++) x += textWidth(tabName(tabs[j]), SMALL) + 16;
-	return x;
-}
-
-static void drawBottom(void) {
-	// The background (the gradient plus the tinted strip behind the tabs) takes
-	// about three frames' worth of time to work out, which made the wheel on the
-	// top screen stutter. So it is worked out once per theme and kept as a
-	// picture that is copied back each time.
-	static u16 savedBackground[SCREEN_W * SCREEN_H];
-	static const Theme* savedTheme = nullptr;
-	if (savedTheme != T) {
-		gradientV(BOTTOM, 0, 0, 256, 192, T->bgBottom, T->bgTop);
-		blendRect(BOTTOM, 0, 0, 256, 22, T->panel, 200);
-		memcpy(savedBackground, gfxBuffer(BOTTOM), sizeof(savedBackground));
-		savedTheme = T;
-	} else {
-		memcpy(gfxBuffer(BOTTOM), savedBackground, sizeof(savedBackground));
-	}
-
-	// tab bar (scrolls so the chosen tab is always visible)
-	int selX = tabX(tabIdx), selW = textWidth(tabName(tabs[tabIdx]), SMALL) + 12;
-	if (selX - tabScrollX < 4) tabScrollX = selX - 4;
-	if (selX + selW - tabScrollX > 252) tabScrollX = selX + selW - 252;
-	for (int i = 0; i < (int)tabs.size(); i++) {
-		int x = tabX(i) - tabScrollX;
-		int w = textWidth(tabName(tabs[i]), SMALL) + 12;
-		if (x > 256 || x + w < 0) continue;
-		if (i == tabIdx) {
-			fillRoundRect(BOTTOM, x, 3, w, 16, 8, T->accent);
-			drawText(BOTTOM, x + 6, 4, tabName(tabs[i]), SMALL, T->onAccent);
-		} else {
-			drawText(BOTTOM, x + 6, 4, tabName(tabs[i]), SMALL, T->dim);
-		}
-	}
-
-	// game list
-	if (visible.empty()) {
-		drawTextCentered(BOTTOM, 128, 80, "Empty", BIG, T->dim);
-	}
-	for (int r = 0; r < ROWS; r++) {
-		int i = scroll + r;
-		if (i >= (int)visible.size()) break;
-		Game& g = games[visible[i]];
-		int y = LIST_Y + r * ROW_H;
-		bool on = i == sel;
-		fillRoundRect(BOTTOM, 4, y, 240, ROW_H - 3, 6, on ? T->accent : T->panel);
-		drawGameArt(BOTTOM, 6, y, g, 1);
-		u16 tc = on ? T->onAccent : T->text;
-		drawText(BOTTOM, 42, y + 3, g.title.c_str(), SMALL, tc, 186);
-		drawText(BOTTOM, 42, y + 16, systemInfo(g.system).name, SMALL, on ? mixColor(T->onAccent, T->accent, 90) : T->dim, 170);
-		if (g.favorite) drawStar(BOTTOM, 230, y + 4, on ? T->onAccent : col(255, 210, 40));
-	}
-
-	// scroll bar
-	if ((int)visible.size() > ROWS) {
-		int trackH = ROWS * ROW_H - 3;
-		int barH = std::max(12, trackH * ROWS / (int)visible.size());
-		int barY = LIST_Y + (trackH - barH) * scroll / ((int)visible.size() - ROWS);
-		fillRoundRect(BOTTOM, 248, LIST_Y, 5, trackH, 2, mixColor(T->panel, col(0, 0, 0), 80));
-		fillRoundRect(BOTTOM, 248, barY, 5, barH, 2, T->accent);
-	}
-
-	// touch buttons
-	for (int b = 0; b < 5; b++) {
-		const Button& bt = buttons[b];
-		bool play = b == 4;
-		fillRoundRect(BOTTOM, bt.x, BAR_Y, bt.w, 24, 8, play ? T->accent : T->panel);
-		u16 c = play ? T->onAccent : T->text;
-		if (b == 0) drawTriangle(BOTTOM, bt.x + bt.w / 2, BAR_Y + 12, 7, true, c);
-		else if (b == 1) drawTriangle(BOTTOM, bt.x + bt.w / 2, BAR_Y + 12, 7, false, c);
-		else drawTextCentered(BOTTOM, bt.x + bt.w / 2, BAR_Y + 5, bt.label, SMALL, c);
-	}
 }
 
 // ---------------------------------------------------------------- popups
@@ -402,9 +315,12 @@ static void waitRelease(void) {
 	}
 }
 
+// Shows a message box on the bottom screen until A, B or a tap.
+// It paints over the whole bottom screen; the caller puts back what was there.
 static void popup(const char* title, const std::string& text) {
 	waitRelease();
-	drawBottom();
+	// a plain darkened background behind the box
+	gradientV(BOTTOM, 0, 0, 256, 192, T->bgBottom, T->bgTop);
 	blendRect(BOTTOM, 0, 0, 256, 192, col(0, 0, 0), 150);
 	auto lines = wrap(text, 210, SMALL);
 	int h = 50 + lines.size() * 14;
@@ -452,6 +368,13 @@ static void clearTopText(void) {
 	gfxFlushRows(TOP, 0, SCREEN_H);
 	headerDirty = true;
 	titleDirty = true;
+}
+
+// Puts the menu back on both screens after an older full-screen picture
+// (the settings screen, the "finding games" screen) covered them.
+static void showMenuAgain(void) {
+	clearTopText();
+	bottomRedraw();
 }
 
 static void restartConsole(void) {
@@ -547,7 +470,6 @@ static void settingsMenu(void) {
 			break;
 		case S_RESCAN:
 			rescan();
-			clearTopText();
 			return;
 		case S_EMUS: {
 			std::string text;
@@ -568,7 +490,6 @@ static void settingsMenu(void) {
 			      "Free software (GPL). Uses code from devkitPro's Homebrew Menu.");
 			break;
 		case S_BACK:
-			clearTopText();
 			return;
 		}
 	}
@@ -590,6 +511,84 @@ static void splash(void) {
 	for (int i = 16; i >= 0; i--) { setFade(i); swiWaitForVBlank(); swiWaitForVBlank(); }
 }
 
+// ---------------------------------------------------------------- actions
+
+// Each of these is one thing the player can do. The real buttons and the touch
+// screen both call them, so both ways work the same.
+
+// Starts the selected game. Only comes back if the game could not be started.
+static void startSelectedGame(void) {
+	Game* game = current();
+	if (!game) {
+		return;
+	}
+	bottomPressButton(TAP_PLAY);
+	std::string error;
+	launchGame(*game, error);
+	// still here, so it failed: say why, then put the menu's bottom screen back
+	popup("Couldn't start", error);
+	bottomRedraw();
+}
+
+// Marks the selected game as a favorite, or takes the mark away.
+static void toggleSelectedFavorite(void) {
+	Game* game = current();
+	if (!game) {
+		return;
+	}
+	bottomPressButton(TAP_FAVE);
+	toggleFavorite(*game);
+	// on the FAVES tab the game leaves the list right away
+	if (tabs[tabIdx] == TAB_FAV) {
+		buildList();
+	}
+}
+
+// Opens the settings screen, and puts the menu back on both screens afterwards.
+static void openSettings(void) {
+	bottomPressButton(TAP_MENU);
+	settingsMenu();
+	buildList();
+	showMenuAgain();
+}
+
+// Switches to tab number 'newTab' (counted from the left, starting at 0).
+static void changeTab(int newTab) {
+	if (newTab == tabIdx) {
+		return;
+	}
+	tabIdx = newTab;
+	settings.lastTab = tabIdx;
+	buildList();
+	// nudge the wheel so the new set of games slides in
+	sceneSetCarousel(sel, 3);
+}
+
+// Works out what a tap on the touch screen hit, and does what it asks for.
+static void handleTouch(void) {
+	touchPosition touch;
+	touchRead(&touch);
+	int index = 0;
+	Tap tap = bottomTap(touch.px, touch.py, &index);
+
+	if (tap == TAP_TAB) {
+		changeTab(index);
+	} else if (tap == TAP_ROW) {
+		// tapping the selected game starts it, tapping another one selects it
+		if (index == sel) {
+			startSelectedGame();
+		} else {
+			sel = index;
+		}
+	} else if (tap == TAP_FAVE) {
+		toggleSelectedFavorite();
+	} else if (tap == TAP_MENU) {
+		openSettings();
+	} else if (tap == TAP_PLAY) {
+		startSelectedGame();
+	}
+}
+
 // ---------------------------------------------------------------- main
 
 // Counts screen refreshes (60 a second), so the animation keeps its speed
@@ -599,53 +598,13 @@ static void onScreenRefresh(void) {
 	refreshCount = refreshCount + 1;
 }
 
-static void handleTouch(void) {
-	touchPosition tp;
-	touchRead(&tp);
-	int x = tp.px, y = tp.py;
-
-	if (y < 22) {  // tabs
-		for (int i = 0; i < (int)tabs.size(); i++) {
-			int tx = tabX(i) - tabScrollX;
-			int w = textWidth(tabName(tabs[i]), SMALL) + 12;
-			if (x >= tx && x < tx + w) { tabIdx = i; buildList(); settings.lastTab = tabIdx; return; }
-		}
-		return;
-	}
-	if (y >= LIST_Y && y < LIST_Y + ROWS * ROW_H && x < 246) {  // list rows
-		int i = scroll + (y - LIST_Y) / ROW_H;
-		if (i >= (int)visible.size()) return;
-		if (i == sel) {  // tapping the selected game starts it
-			std::string err;
-			launchGame(*current(), err);
-			popup("Couldn't start", err);
-		} else {
-			sel = i;
-		}
-		return;
-	}
-	if (y >= BAR_Y) {  // buttons
-		for (int b = 0; b < 5; b++) {
-			if (x < buttons[b].x || x >= buttons[b].x + buttons[b].w) continue;
-			if (b == 0) moveSel(-ROWS);
-			if (b == 1) moveSel(ROWS);
-			if (b == 2 && current()) toggleFavorite(*current());
-			if (b == 3) settingsMenu();
-			if (b == 4 && current()) {
-				std::string err;
-				launchGame(*current(), err);
-				popup("Couldn't start", err);
-			}
-		}
-	}
-}
-
 int main(int argc, char** argv) {
 	// Tapping POWER while in the menu goes back to the DSi system menu
 	pmClearResetJumpTarget();
 
 	gfxInit();
 	sceneInit();
+	bottomInit();
 	keysSetRepeat(20, 5);
 
 	if (!libraryInit()) {
@@ -668,13 +627,13 @@ int main(int argc, char** argv) {
 	tabIdx = settings.lastTab;
 	rescan();
 
-	// Go from the splash picture to the menu: fade to black, uncover the 3D scene,
-	// and let the main loop below fade back in.
+	// Go from the splash picture to the menu: fade to black, uncover the 3D scene
+	// and the bottom screen's tabs and list, and let the main loop below fade back in.
 	for (int level = 0; level <= 16; level++) {
 		setFade(level);
 		swiWaitForVBlank();
 	}
-	clearTopText();
+	showMenuAgain();
 	int fadeLevel = 16;
 	// start the wheel 3 games to the side, so it spins into place
 	sceneSetCarousel(sel, -6);
@@ -690,11 +649,14 @@ int main(int argc, char** argv) {
 	u32 busyTicksThisSecond = 0;
 	u32 peakTicksThisSecond = 0;
 
-	bool changed = true;   // true when a button or tap may have changed what the menu shows
 	int lastMinute = -1;
 	while (pmMainLoop()) {
 		swiWaitForVBlank();
 		u32 workStartTicks = cpuGetTiming();
+		// The bottom screen goes first, so its sliding parts move while the screen
+		// is between two pictures. It shows how things stood at the end of the last
+		// time round, one 60th of a second ago, which nobody can see.
+		bottomDraw(tabIdx, visible, sel);
 		scanKeys();
 		int down = keysDown();
 		int rep = keysDownRepeat();
@@ -709,41 +671,44 @@ int main(int argc, char** argv) {
 		}
 
 		// ---- buttons and touch
-		if (rep & (KEY_UP | KEY_LEFT)) { moveSel(-1); changed = true; }
-		if (rep & (KEY_DOWN | KEY_RIGHT)) { moveSel(1); changed = true; }
-		if (down & (KEY_L | KEY_R)) {
-			int n = tabs.size();
-			tabIdx = (tabIdx + (down & KEY_R ? 1 : n - 1)) % n;
-			settings.lastTab = tabIdx;
-			buildList();
-			// nudge the wheel so the new set of games slides in
-			sceneSetCarousel(sel, 3);
-			changed = true;
+		if (rep & (KEY_UP | KEY_LEFT)) {
+			moveSel(-1);
 		}
-		if ((down & KEY_A) && current()) {
-			std::string err;
-			launchGame(*current(), err);   // only comes back if it failed
-			popup("Couldn't start", err);
-			changed = true;
+		if (rep & (KEY_DOWN | KEY_RIGHT)) {
+			moveSel(1);
 		}
-		if ((down & KEY_X) && current()) {
-			toggleFavorite(*current());
-			if (tabs[tabIdx] == TAB_FAV) buildList();
-			changed = true;
+		int tabCount = tabs.size();
+		if (down & KEY_R) {
+			changeTab((tabIdx + 1) % tabCount);
+		} else if (down & KEY_L) {
+			changeTab((tabIdx + tabCount - 1) % tabCount);
+		}
+		if (down & KEY_A) {
+			startSelectedGame();
+		}
+		if (down & KEY_X) {
+			toggleSelectedFavorite();
 		}
 		if (down & KEY_Y) {
 			sortRecentFirst = !sortRecentFirst;
 			buildList();
 			popup("Sorting", sortRecentFirst ? "Recently played games first." : "A to Z.");
-			changed = true;
+			bottomRedraw();
 		}
-		if (down & KEY_START) { settingsMenu(); buildList(); changed = true; }
-		if (down & KEY_TOUCH) { handleTouch(); if (tabs[tabIdx] == TAB_FAV) buildList(); changed = true; }
+		if (down & KEY_START) {
+			openSettings();
+		}
+		if (down & KEY_TOUCH) {
+			handleTouch();
+		}
 
-		// ---- top screen: move the animation forward, then draw the 3D scene fresh
+		// ---- both screens: move the animation forward
 		for (int frame = 0; frame < framesPassed; frame++) {
-			sceneStep(sel);
+			sceneStep(sel, visible.size());
+			bottomStep(tabIdx, sel, visible.size());
 		}
+
+		// ---- top screen: draw the 3D scene fresh
 		sceneDraw(visible);
 
 		// ---- top screen text
@@ -779,7 +744,9 @@ int main(int argc, char** argv) {
 			showSpeed = selectHeld;
 			headerDirty = true;
 		}
-		if (changed) {
+		// a button press or a tap may have changed what the title strip shows
+		// (the favorite star, the "3/14" count, a different tab)
+		if (down) {
 			titleDirty = true;
 		}
 		if (headerDirty) {
@@ -789,13 +756,6 @@ int main(int argc, char** argv) {
 		if (titleDirty) {
 			drawTitleArea();
 			titleDirty = false;
-		}
-
-		// ---- bottom screen: only redrawn when something changed
-		if (changed) {
-			drawBottom();
-			gfxFlushRows(BOTTOM, 0, SCREEN_H);
-			changed = false;
 		}
 
 		if (fadeLevel > 0) {

@@ -701,11 +701,29 @@ void sceneSetCarousel(int selectedIndex, int halfStepsAway) {
 	carouselPos = (selectedIndex << 12) + halfStepsAway * UNITS(0.5);
 }
 
-void sceneStep(int selectedIndex) {
+void sceneStep(int selectedIndex, int gameCount) {
 	clockFrames = clockFrames + 1;
 
 	// The wheel glides toward the selected game.
 	int target = selectedIndex << 12;
+
+	// When the list wraps around the wheel, the selection can jump from one end
+	// of the list to the other. Then the wheel should take the short way round
+	// instead of spinning back past every game. Moving carouselPos by a whole
+	// list length shows exactly the same picture (tiles are placed by their
+	// number in the list, counted round and round, and the wheel looks the same
+	// every 30 degrees), so move it until the selected game is at most half the
+	// list away.
+	if (gameCount >= WRAP_MIN_GAMES) {
+		int listLength = gameCount << 12;
+		while (target - carouselPos > listLength / 2) {
+			carouselPos = carouselPos + listLength;
+		}
+		while (carouselPos - target > listLength / 2) {
+			carouselPos = carouselPos - listLength;
+		}
+	}
+
 	int before = carouselPos;
 	carouselPos = carouselPos + mulf32(target - carouselPos, GLIDE_PER_FRAME);
 	// When it is nearly there the glide step rounds down to nothing, so finish the move.

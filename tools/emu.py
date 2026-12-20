@@ -72,7 +72,9 @@ if command == "win":
     print(find_window())
 elif command == "shot":
     x, y, width, height = screens_box()
-    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "x11grab", "-video_size", "%dx%d" % (width, height),
+    # -draw_mouse 0 keeps the mouse arrow out of the picture
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "x11grab", "-draw_mouse", "0",
+                    "-video_size", "%dx%d" % (width, height),
                     "-i", ":99+%d,%d" % (x, y), "-frames:v", "1", sys.argv[2]], check=True)
 elif command == "key":
     keycode = x11.XKeysymToKeycode(display, x11.XStringToKeysym(sys.argv[2].encode()))
