@@ -1,41 +1,76 @@
 # Zach Jake Menu
 
-A custom home menu for the Nintendo DSi. When the DSi turns on, it opens Zach Jake Menu instead of Nintendo's menu.
+A custom home menu for the Nintendo DSi. When the DSi turns on, it opens Zach Jake Menu instead of Nintendo's menu. Made by Pouya and Aryan.
 
-![Zach Jake Menu](screenshot.png)
+| Night Park | Big Picture |
+|---|---|
+| ![Night Park](docs/night-park.png) | ![Big Picture](docs/big-picture.png) |
+
+**Nothing here has run on a real DSi yet.** Everything was tested in the melonDS emulator. See "Tested and not tested" below.
 
 ## What it does
 
-- Finds every game on your SD card by itself and sorts them into tabs: **DS, GBA, SNES, NES, Game Boy, Sega, Master System/Game Gear, PC Engine**
-- Shows real icons and names for DS games, and colored badges for everything else
-- Opens each game in the right emulator automatically
-- **Favorites** tab (press X) and **Recent** tab (the last 12 games you played)
-- 6 color themes: Midnight Blue, Toad Red, Luigi Green, Banana, Purple Haze and Clean White
-- Clock and battery on the top screen
-- Works with buttons or the touchscreen
-- When you quit a game, you come back to Zach Jake Menu
+- Finds every game on the SD card by itself and sorts them into tabs: All, Faves, Recent, and one tab for each system that has games (DS, GBA, SNES, NES, Game Boy, Sega, Master System/Game Gear, PC Engine).
+- Top screen: a 3D scene with the games in it, plus the clock, the battery and the selected game's name. DS games show their real icons. Other games show a colored badge.
+- Bottom screen: the tabs, the game list and three touch buttons.
+- Starts each game the right way: homebrew apps directly, DS game files through nds-bootstrap, everything else in its emulator.
+- When you quit a game, you come back to the menu with the same game selected.
+- Everything moves at 60 frames a second: the games glide, the selected one pops, a game flies at you when it starts.
 
-## What you need first
+## The two looks
 
-1. **A hacked DSi with Unlaunch.** Follow the guide at **dsi.cfw.guide**. It uses the Camera app trick (Memory Pit). **Make the NAND backup it tells you to make.**
-2. **TWiLight Menu++**, which the same guide installs. Zach Jake Menu borrows two things from it:
-   - **nds-bootstrap**, which runs DS game files from the SD card
-   - **the emulators** (nesDS, SNEmulDS, GameYob, PicoDriveTWL and others). GBARunner2 for GBA is a separate download.
+- **Night Park** (the default): the games ride a Ferris wheel in a night-time fair, with stars, tents and fireworks.
+- **Big Picture**: a row of covers on a shiny floor under a blue sky, with the selected cover big in the middle.
 
-## Install
+Switch with the LOOK button on the touch screen, or with "Look" in the settings. The menu remembers the choice.
 
-1. Copy the `zachjake` folder from `ZachJakeMenu-SD.zip` to the **root of your SD card**, so you have `SD:/zachjake/zachjake.nds`.
-   - **Keep it at exactly that path.** The menu uses it to come back after a game closes.
-2. Put the SD card back in the DSi.
-3. Hold **A + B** while turning the DSi on to open the **Unlaunch** menu.
-4. Go to **OPTIONS → NO BUTTON** and choose `zachjake/zachjake.nds`. Then pick **SAVE & EXIT**.
+## Controls
+
+| Button | What it does |
+|---|---|
+| D-pad | Pick a game. Past the last game it comes round to the first. Hold to keep moving. |
+| L / R | Change tab |
+| A | Play |
+| B | Back. During the launch animation it calls the launch off. |
+| X | Add to or remove from Faves |
+| Y | Sort A to Z, or recently played first |
+| START | Settings |
+| SELECT (hold) | Show how fast the menu is running |
+
+Touch screen:
+
+- Tap a tab to switch to it.
+- Tap a game to pick it. Tap it again to play.
+- **FAVE** and **PLAY** do the same as X and A. **LOOK** switches between the two looks.
+
+Any button or a tap skips the splash that shows at power-on.
+
+Settings (START): Look, Sound, Fast CPU, how DS games open, Find games again, Emulators, Restart DSi, About.
+
+## Sounds
+
+Short sounds for moving, changing tabs, adding and removing a favorite, starting a game, coming back from one, and the splash. They are made by a script in this repo (`tools/make_sounds.py`), so nothing is downloaded. "Sound" in the settings switches them off.
+
+## Install on the SD card
+
+You need first:
+
+1. **A DSi unlocked with Unlaunch.** Follow the guide at **dsi.cfw.guide**. **Make the NAND backup it tells you to make.**
+2. **TWiLight Menu++**, which the same guide installs. The menu borrows two things from it: **nds-bootstrap** (runs DS game files) and **the emulators** (nesDS, SNEmulDS, GameYob and others). GBARunner2 for GBA is a separate download.
+
+Then:
+
+1. Build `zachjake.nds` (see below).
+2. Make a folder called `zachjake` at the top of the SD card and copy `zachjake.nds` into it, so you have `SD:/zachjake/zachjake.nds`. **Keep it at exactly that path.** The menu uses it to come back after a game.
+3. Put the card in the DSi. Hold **A + B** while turning it on to open Unlaunch.
+4. Go to **OPTIONS → NO BUTTON**, choose `zachjake/zachjake.nds`, then **SAVE & EXIT**.
 5. Turn the DSi off and on. It now starts in Zach Jake Menu.
 
-**To get back to the normal Nintendo menu or TWiLight**, hold **A + B** while turning on to reach Unlaunch, and pick it from the list.
+To get back to Nintendo's menu or TWiLight, hold **A + B** while turning on and pick it in Unlaunch.
 
-## Putting games on the SD card
+### Games
 
-Put them **anywhere**. The menu searches the whole card (up to 4 folders deep). A tidy layout:
+Put them anywhere on the card. The menu searches the whole card, up to 4 folders deep. A tidy layout:
 
 ```
 SD:/roms/nds/     DS games (.nds)
@@ -49,76 +84,73 @@ SD:/roms/pce/     PC Engine (.pce)
 SD:/nds/          Homebrew apps (.nds)
 ```
 
-After adding games, go to **START → Find games again**.
+After adding games, use **START → Find games again**.
 
 Only use games you own or free homebrew. Don't download or share pirated games.
 
-## Controls
+### Emulators and files
 
-| Button | What it does |
-|---|---|
-| D-pad up/down | Move through the list |
-| D-pad left/right | Jump a page |
-| L / R | Switch tabs |
-| A | Play |
-| X | Add to or remove from Favorites |
-| Y | Sort A–Z or by recently played |
-| START | Settings |
-| B | Back |
+- The first time it runs, the menu looks for emulators where TWiLight Menu++ keeps them (`SD:/_nds/TWiLightMenu/emulators/`) and in `SD:/zachjake/emulators/`. It writes what it found to `SD:/zachjake/emulators.ini`. Edit that file to use a different emulator. **START → Emulators** shows what is in use.
+- DS game files start through nds-bootstrap, with saves at `<game folder>/saves/<name>.sav`, the same place TWiLight uses.
+- The menu keeps its own files in `SD:/zachjake/`: `settings.ini`, `favorites.txt`, `recent.txt`, `emulators.ini`, and `playing.txt` while a game is running.
 
-Touchscreen: tap a tab to switch, tap a game to select it, and tap it again to play. The buttons at the bottom work too.
+## Build
 
-## Emulators
-
-The first time it runs, the menu looks for emulators where TWiLight Menu++ keeps them (`SD:/_nds/TWiLightMenu/emulators/`) and in `SD:/zachjake/emulators/`. It saves what it found in `SD:/zachjake/emulators.ini`. You can edit that file to pick a different emulator:
+You need Docker. From this folder:
 
 ```
-gba=sd:/_nds/GBARunner2_arm7dldi_dsi.nds
-snes=sd:/_nds/TWiLightMenu/emulators/SNEmulDS.nds
-nes=sd:/_nds/TWiLightMenu/emulators/nesds.nds
-...
+docker run --rm -u "$(id -u):$(id -g)" -v "$PWD":/w -w /w devkitpro/devkitarm make
 ```
 
-To see what it's using, go to **START → Emulators**.
+This makes `zachjake.nds`. The fonts and the sounds are already in the repo. To make them again: `python3 tools/make_fonts.py` and `python3 tools/make_sounds.py`.
 
-## How DS games work
+## Test in melonDS
 
-- **Homebrew apps** start directly.
-- **DS game files** start through nds-bootstrap. The menu writes the game's path into `SD:/_nds/nds-bootstrap.ini` and makes a save file at `<game folder>/saves/<name>.sav`. That's the same place TWiLight uses, so your saves work in both menus.
+1. Make a fake SD card folder. It holds one free homebrew test app and empty files with made-up game names:
+   ```
+   tools/make_test_sd.sh
+   ```
+2. In melonDS's emulation settings, under DLDI, switch the SD card on and set it to sync with the `test-sd` folder.
+3. Copy the fresh build in and start it:
+   ```
+   cp zachjake.nds test-sd/zachjake/zachjake.nds
+   flatpak run net.kuribo64.melonDS "$PWD/zachjake.nds"
+   ```
 
-## Files the menu makes
+Keys: arrows = D-pad, X = A, Z = B, S = X, A = Y, Q/W = L/R, Enter = START, Backspace = SELECT.
 
-All of these are inside `SD:/zachjake/`:
+To check launching and coming back: pick "hello built with devkitARM", press A, then press START inside the app.
 
-- `settings.ini`: theme and options
-- `favorites.txt` and `recent.txt`
-- `emulators.ini`
+`PROGRESS.md` has the rest: driving the emulator from scripts, filming frames, measuring the sounds, and the things that went wrong along the way.
 
-## What's tested and what isn't
+## Tested and not tested
 
-Tested in the melonDS emulator (DS mode, with a fake SD card):
+Tested, all in melonDS in DS mode with the fake SD card:
 
-- Startup, finding games, tabs, touch and buttons, favorites, settings and all 6 themes
-- Launching a homebrew app and returning to the menu afterward
-- Handing a game to an emulator, which receives the game's path
-- Handing a DS game to nds-bootstrap, with the settings file and save file written correctly
+- Both looks, switching between them, and the look being remembered after a restart and after a game.
+- The splash, moving, tabs, favorites, the settings screen, the "No SD card" screen.
+- Starting the homebrew test app and coming back to the menu, in both looks, with sounds on and off.
+- A game with no emulator shows "Couldn't start" instead of hanging.
+- Speed: 60 frames a second in both looks, measured with the menu's own counter.
+- The sounds, by recording and measuring them: how long, how loud, and that each starts with its action.
 
-**Not tested yet:**
+Tested in the first version only (that code has not changed since, but it was not tested again):
 
-- **A real DSi.** The emulator can't run DSi mode without Nintendo's system files, so the first real test is on your console.
-- **The real emulators and nds-bootstrap.** Tests used a stand-in program that just shows what it was handed.
-- **New save files.** They're always made 512 KB. Most games are fine with that, but if a game won't save, launch it once from TWiLight Menu++, which knows each game's exact save size, and Zach Jake Menu will then use that save file.
-- **Quitting a DS game.** When you quit a game that was started through nds-bootstrap, nds-bootstrap decides where you go, so you may land somewhere other than Zach Jake Menu.
+- Handing a game to an emulator and a DS game to nds-bootstrap. The tests used a stand-in program that shows what it was handed.
 
-## Building it yourself
+**Not tested:**
 
-You need devkitPro's devkitARM. The easiest way is with Docker:
+- **A real DSi. Nothing has run on one yet.** melonDS cannot run DSi mode without Nintendo's system files, so the first real test is on the console. That includes the install steps above, the speed, the real SD card and the real speakers.
+- **How the sounds sound.** They were measured, not listened to.
+- **The real emulators and nds-bootstrap.**
+- **New save files.** They are always made 512 KB. If a game won't save, start it once from TWiLight Menu++ and the menu will use that save file.
+- **Quitting a DS game.** nds-bootstrap decides where you land, which may not be this menu.
 
-```
-docker run --rm -v "$PWD":/w -w /w devkitpro/devkitarm make
-```
+## More
 
-This produces `zachjake.nds`. To regenerate the fonts, run `python3 tools/make_fonts.py`.
+- `REDESIGN-SPEC.md`: the plan for this version. `prototype/index.html`: the approved look, as a web page.
+- `docs/feel.md`: the timing of everything that moves and sounds.
+- `PROGRESS.md`: where things stand and how to work on it.
 
 ## Credits and license
 

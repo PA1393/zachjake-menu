@@ -18,13 +18,15 @@ Where the redesign stands. Read this after `CLAUDE.md` and `REDESIGN-SPEC.md`. T
 - Spec step 6 is complete with the boot splash (`docs/feel.md`, part 4): from white, the "ZACH JAKE" logo pops in inside the empty wheel, the bulbs and the bottom screen's dots light up one by one while the menu looks for games, then the logo fades and the tiles drop onto the wheel. Any button or a tap skips it from frame 30. A slow SD card just makes the bulbs and dots go round again. Coming back from a game still shows no splash.
 - Spec step 7: the second look, Big Picture (blue sky, drifting light bars, rising squares, a row of covers on a floor line with reflections), and the switch between the two looks. The LOOK button on the touch screen switches, and so does "Look" in the settings screen. Both screens fade through white (`docs/feel.md`, part 5). The chosen look is saved in `settings.ini` as `skin`. Night Park is the default. The splash, the launch and the return all work in both looks.
 - Spec step 8: the menu sounds (`docs/feel.md`, part 6). A tick for moving, two notes for tabs, favorite and unfavorite notes, a whoosh for the launch, a chime for the return and one for the splash. All made by `tools/make_sounds.py`, nothing downloaded. "Sound" in the settings screen switches them off, and that is saved. **Nobody has listened to them yet**: they were only measured (length, loudness, which frame they start on).
+- Spec step 9: `README.md` describes the menu as it is now (the two looks, the controls, the sounds, installing, building, testing in melonDS, what is tested and what is not). Its two pictures are `docs/night-park.png` and `docs/big-picture.png`: `emu.py shot` pictures from melonDS at double size. Take them again if a look changes.
 - Launching a game and returning to the menu still work, with the same game selected on return (tested with the hello world test app, started by A, by the PLAY button and by tapping the selected row; a game with no emulator shows "Couldn't start" after the screens fade back). Tested again with A after the splash round, and in both looks after the skin round.
 
 ## Not done
 
+All nine steps of the spec are built. What is left is trying it for real:
+
 - A person has to listen to the sounds. To hear them on the computer: `python3 tools/make_sounds.py --wav some-folder` writes one .wav file per sound. Or run the menu in melonDS in a window (see "Build and test").
-- Step 9: `README.md`. It still describes v1 (old screenshot, old D-pad controls).
-- Nothing has run on a real DSi yet.
+- Nothing has run on a real DSi yet. The install steps in `README.md` are untested too.
 
 ## Where the code is
 
