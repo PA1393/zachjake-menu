@@ -8,6 +8,7 @@ Quick rules:
 
 - Build with `docker run --rm -v "$PWD":/w -w /w devkitpro/devkitarm make`. Test in the melonDS emulator.
 - The approved look is `prototype/index.html`. Match it.
+- Animation timings are in `docs/feel.md`. Follow them.
 - Do not break game launching or return-to-menu (`source/launch.cpp`, `source/nds_loader_arm9.c`, `bootloader/`, `bootstub/`).
 - No piracy: never download commercial games or Nintendo system files.
 - Code style: plain explicit loops, readable names, step-by-step comments, few files, no dead code.
