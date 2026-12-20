@@ -1,0 +1,11 @@
+# Build output
+build/
+data/
+bootloader/build/
+bootloader/load.elf
+bootstub/bootstub.elf
+*.elf
+*.nds
+
+# Fake SD card for the emulator (made by tools/make_test_sd.sh)
+test-sd/
