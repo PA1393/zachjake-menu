@@ -54,7 +54,7 @@ const std::vector<std::string>& recentList(void);
 
 // Settings saved in sd:/zachjake/settings.ini
 struct Settings {
-	int theme = 0;
+	int skin = 0;            // which look: 0 = Night Park, 1 = Big Picture (see skin.h)
 	bool fastCpu = true;
 	bool dsGamesUseBootstrap = true;
 	std::string lastPath;

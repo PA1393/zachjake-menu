@@ -19,6 +19,7 @@
 #include "ease.h"
 #include "gfx.h"
 #include "scene.h"
+#include "skin.h"
 #include "bottom.h"
 #include "library.h"
 #include "launch.h"
@@ -26,28 +27,6 @@
 #include <sys/stat.h>
 
 #define MENU_VERSION "1.0"
-
-// ---------------------------------------------------------------- themes
-
-struct Theme {
-	const char* name;
-	u16 bgTop, bgBottom;   // background gradient
-	u16 panel;             // cards and bars
-	u16 accent;            // selected things
-	u16 text, dim;         // main text and faded text
-	u16 onAccent;          // text drawn on the accent colour
-};
-
-static const Theme themes[] = {
-	{"Midnight Blue", col(18, 32, 70),  col(6, 12, 30),   col(30, 50, 100), col(80, 170, 255), col(240, 245, 255), col(140, 160, 200), col(5, 20, 45)},
-	{"Toad Red",      col(120, 20, 30), col(40, 5, 10),   col(150, 40, 50), col(255, 255, 255), col(255, 240, 240), col(230, 160, 160), col(160, 20, 30)},
-	{"Luigi Green",   col(20, 90, 40),  col(5, 30, 15),   col(35, 115, 55), col(150, 255, 120), col(240, 255, 240), col(160, 210, 170), col(10, 50, 20)},
-	{"Banana",        col(255, 200, 40), col(230, 130, 10), col(255, 225, 120), col(40, 30, 20),  col(40, 30, 20),   col(110, 80, 40),   col(255, 210, 60)},
-	{"Purple Haze",   col(70, 30, 110), col(20, 8, 40),   col(95, 50, 140), col(255, 120, 220), col(250, 240, 255), col(190, 160, 220), col(60, 10, 60)},
-	{"Clean White",   col(245, 247, 250), col(205, 212, 225), col(255, 255, 255), col(40, 120, 240), col(25, 30, 40), col(110, 120, 140), col(255, 255, 255)},
-};
-static const int themeCount = sizeof(themes) / sizeof(themes[0]);
-static const Theme* T = &themes[0];
 
 // ---------------------------------------------------------------- tabs + list
 
@@ -162,10 +141,8 @@ static std::vector<std::string> wrap(const std::string& text, int maxW, FontSize
 // It has two strips: the header at the top and the title area at the bottom.
 // Each strip is only redrawn when something in it changes.
 
-// Night Park colors for the text
-static const u16 TOP_ACCENT = col(255, 201, 74);    // #ffc94a
-static const u16 TOP_TEXT = col(255, 246, 224);     // #fff6e0
-static const u16 TOP_DIM = col(179, 166, 217);      // #b3a6d9
+// The text takes its colors from the skin in use (skin.h). The text on a
+// system pill is the same dark color in both skins.
 static const u16 PILL_TEXT = col(6, 16, 28);        // #06101c
 
 // When the selection changes, the title slides up 8 pixels and fades in over
@@ -189,8 +166,8 @@ static void drawBattery(int x, int y) {
 	int level = PM_BATT_LEVEL(state);   // 0 (empty) to 15 (full)
 	bool charging = state & PM_BATT_CHARGING;
 	// the outline and the little nub on the right
-	fillRect(TOP, x, y, 17, 8, TOP_TEXT);
-	fillRect(TOP, x + 17, y + 2, 2, 4, TOP_TEXT);
+	fillRect(TOP, x, y, 17, 8, skin().text);
+	fillRect(TOP, x + 17, y + 2, 2, 4, skin().text);
 	// the dark inside
 	fillRect(TOP, x + 1, y + 1, 15, 6, col(16, 16, 32));
 	// the charge bar: green, yellow while charging, red when nearly empty
@@ -214,9 +191,9 @@ static void drawHeader(void) {
 	if (showSpeed) {
 		char speed[40];
 		snprintf(speed, sizeof(speed), "%d FPS  BUSY %d%%  PEAK %d%%", measuredFps, busyPercent, peakBusyPercent);
-		drawText(TOP, 5, 1, speed, SMALL, TOP_ACCENT);
+		drawText(TOP, 5, 1, speed, SMALL, skin().accent);
 	} else {
-		drawText(TOP, 5, 1, "ZACH JAKE MENU", SMALL, TOP_ACCENT);
+		drawText(TOP, 5, 1, "ZACH JAKE MENU", SMALL, skin().accent);
 	}
 
 	// right: clock and battery
@@ -229,7 +206,7 @@ static void drawHeader(void) {
 	char clock[16];
 	snprintf(clock, sizeof(clock), "%d:%02d %s", hour12, tm->tm_min, tm->tm_hour < 12 ? "AM" : "PM");
 	if (!showSpeed) {
-		drawText(TOP, 226 - textWidth(clock, SMALL), 1, clock, SMALL, TOP_TEXT);
+		drawText(TOP, 226 - textWidth(clock, SMALL), 1, clock, SMALL, skin().text);
 	}
 	drawBattery(232, 4);
 
@@ -250,8 +227,8 @@ static void drawTitleArea(void) {
 		} else if (tabs[tabIdx] == TAB_FAV) {
 			hint = "Press X on a game to add it here.";
 		}
-		drawTextCentered(TOP, 128, 158, message, SMALL, TOP_TEXT);
-		drawTextCentered(TOP, 128, 172, hint, SMALL, TOP_DIM);
+		drawTextCentered(TOP, 128, 158, message, SMALL, skin().text);
+		drawTextCentered(TOP, 128, 172, hint, SMALL, skin().dimText);
 		gfxFlushRows(TOP, TITLE_AREA_Y, TITLE_AREA_HEIGHT);
 		return;
 	}
@@ -277,7 +254,7 @@ static void drawTitleArea(void) {
 		if (titleWidth > 244) {
 			titleWidth = 244;
 		}
-		u16 titleColor = mixColor(TEXT_BACKDROP, TOP_TEXT, solid);
+		u16 titleColor = mixColor(TEXT_BACKDROP, skin().text, solid);
 		drawText(TOP, 128 - titleWidth / 2, titleY + slide, g->title.c_str(), titleFont, titleColor, 244);
 
 		// Step 3: the system pill under it, with a star to its left for favorites.
@@ -288,20 +265,20 @@ static void drawTitleArea(void) {
 		fillRoundRect(TOP, pillX, pillY, pillWidth, 11, 5, mixColor(TEXT_BACKDROP, system.color, solid));
 		drawText(TOP, pillX + 5, pillY - 1, system.tab, SMALL, mixColor(TEXT_BACKDROP, PILL_TEXT, solid));
 		if (g->favorite) {
-			drawStar(TOP, pillX - 13, pillY + 1, mixColor(TEXT_BACKDROP, TOP_ACCENT, solid));
+			drawStar(TOP, pillX - 13, pillY + 1, mixColor(TEXT_BACKDROP, skin().accent, solid));
 		}
 	}
 
 	// Step 4: "3/14" at the right. This part does not slide.
 	char count[24];
 	snprintf(count, sizeof(count), "%d/%d", sel + 1, (int)visible.size());
-	drawText(TOP, 250 - textWidth(count, SMALL), 176, count, SMALL, TOP_DIM);
+	drawText(TOP, 250 - textWidth(count, SMALL), 176, count, SMALL, skin().dimText);
 
 	// Step 5: little arrows that wiggle when there are more games that way.
 	// The list wraps around, so with two or more games there are more both ways.
 	if (visible.size() > 1) {
-		drawText(TOP, 8 - arrowNudge, 158, "<", SMALL, TOP_ACCENT);
-		drawText(TOP, 248 - textWidth(">", SMALL) + arrowNudge, 158, ">", SMALL, TOP_ACCENT);
+		drawText(TOP, 8 - arrowNudge, 158, "<", SMALL, skin().accent);
+		drawText(TOP, 248 - textWidth(">", SMALL) + arrowNudge, 158, ">", SMALL, skin().accent);
 	}
 
 	gfxFlushRows(TOP, TITLE_AREA_Y, TITLE_AREA_HEIGHT);
@@ -322,16 +299,16 @@ static void waitRelease(void) {
 static void popup(const char* title, const std::string& text) {
 	waitRelease();
 	// a plain darkened background behind the box
-	gradientV(BOTTOM, 0, 0, 256, 192, T->bgBottom, T->bgTop);
+	gradientV(BOTTOM, 0, 0, 256, 192, skin().backgroundBottom, skin().backgroundTop);
 	blendRect(BOTTOM, 0, 0, 256, 192, col(0, 0, 0), 150);
 	auto lines = wrap(text, 210, SMALL);
 	int h = 50 + lines.size() * 14;
 	int y0 = (192 - h) / 2;
-	fillRoundRect(BOTTOM, 14, y0, 228, h, 10, T->panel);
-	drawTextCentered(BOTTOM, 128, y0 + 6, title, BIG, T->accent);
+	fillRoundRect(BOTTOM, 14, y0, 228, h, 10, skin().panel);
+	drawTextCentered(BOTTOM, 128, y0 + 6, title, BIG, skin().accent);
 	int y = y0 + 32;
-	for (auto& l : lines) { drawText(BOTTOM, 23, y, l.c_str(), SMALL, T->text); y += 14; }
-	drawTextCentered(BOTTOM, 128, y0 + h - 15, "Tap or press A", SMALL, T->dim);
+	for (auto& l : lines) { drawText(BOTTOM, 23, y, l.c_str(), SMALL, skin().text); y += 14; }
+	drawTextCentered(BOTTOM, 128, y0 + h - 15, "Tap or press A", SMALL, skin().dimText);
 	gfxFlush();
 	while (pmMainLoop()) {
 		swiWaitForVBlank();
@@ -344,14 +321,14 @@ static void popup(const char* title, const std::string& text) {
 static void scanProgress(const char* folder, int found) {
 	static int frame = 0;
 	if (++frame % 4) return;  // don't redraw for every folder, it slows scanning down
-	gradientV(BOTTOM, 0, 0, 256, 192, T->bgBottom, T->bgTop);
-	drawTextCentered(BOTTOM, 128, 70, "Finding games...", BIG, T->text);
+	gradientV(BOTTOM, 0, 0, 256, 192, skin().backgroundBottom, skin().backgroundTop);
+	drawTextCentered(BOTTOM, 128, 70, "Finding games...", BIG, skin().text);
 	char n[32];
 	snprintf(n, sizeof(n), "%d found", found);
-	drawTextCentered(BOTTOM, 128, 98, n, SMALL, T->accent);
+	drawTextCentered(BOTTOM, 128, 98, n, SMALL, skin().accent);
 	std::string f = folder;
 	if (f.compare(0, sdRoot.size(), sdRoot) == 0) f = "/" + f.substr(sdRoot.size());
-	drawText(BOTTOM, 10, 120, f.c_str(), SMALL, T->dim, 236);
+	drawText(BOTTOM, 10, 120, f.c_str(), SMALL, skin().dimText, 236);
 	gfxFlush();
 }
 
@@ -389,13 +366,12 @@ static void restartConsole(void) {
 }
 
 static void settingsMenu(void) {
-	enum { S_THEME, S_CPU, S_DSMODE, S_RESCAN, S_EMUS, S_RESTART, S_ABOUT, S_BACK, S_COUNT };
+	enum { S_CPU, S_DSMODE, S_RESCAN, S_EMUS, S_RESTART, S_ABOUT, S_BACK, S_COUNT };
 	int item = 0;
 	waitRelease();
 	while (pmMainLoop()) {
 		const char* labels[S_COUNT];
 		std::string values[S_COUNT];
-		labels[S_THEME] = "Theme";          values[S_THEME] = T->name;
 		labels[S_CPU] = "Fast CPU (DSi)";   values[S_CPU] = settings.fastCpu ? "On" : "Off";
 		labels[S_DSMODE] = "DS games open with"; values[S_DSMODE] = settings.dsGamesUseBootstrap ? "nds-bootstrap" : "Direct";
 		labels[S_RESCAN] = "Find games again";
@@ -405,7 +381,6 @@ static void settingsMenu(void) {
 		labels[S_BACK] = "Back";
 
 		static const char* help[S_COUNT] = {
-			"Change the colors of the whole menu.",
 			"Runs the menu at the DSi's full 133 MHz speed so it feels snappier. Only works in DSi mode.",
 			"nds-bootstrap runs DS game files from the SD card (needs TWiLight Menu++ installed). "
 			"Direct only works for homebrew apps.",
@@ -415,23 +390,23 @@ static void settingsMenu(void) {
 			"Version and credits.",
 			"Go back to your games.",
 		};
-		gradientV(TOP, 0, 0, 256, 192, T->bgTop, T->bgBottom);
-		blendRect(TOP, 0, 0, 256, 20, T->panel, 200);
-		drawText(TOP, 6, 4, "ZACH JAKE MENU", SMALL, T->accent);
-		drawTextCentered(TOP, 128, 40, "Settings", BIG, T->text);
-		fillRoundRect(TOP, 16, 74, 224, 80, 10, T->panel);
-		drawText(TOP, 28, 82, labels[item], BIG, T->accent, 200);
+		gradientV(TOP, 0, 0, 256, 192, skin().backgroundTop, skin().backgroundBottom);
+		blendRect(TOP, 0, 0, 256, 20, skin().panel, 200);
+		drawText(TOP, 6, 4, "ZACH JAKE MENU", SMALL, skin().accent);
+		drawTextCentered(TOP, 128, 40, "Settings", BIG, skin().text);
+		fillRoundRect(TOP, 16, 74, 224, 80, 10, skin().panel);
+		drawText(TOP, 28, 82, labels[item], BIG, skin().accent, 200);
 		int hy = 108;
-		for (auto& l : wrap(help[item], 200, SMALL)) { drawText(TOP, 28, hy, l.c_str(), SMALL, T->text); hy += 14; }
-		blendRect(TOP, 0, 172, 256, 20, T->panel, 200);
-		drawTextCentered(TOP, 128, 176, "Up/Down choose   A change   B back", SMALL, T->dim);
+		for (auto& l : wrap(help[item], 200, SMALL)) { drawText(TOP, 28, hy, l.c_str(), SMALL, skin().text); hy += 14; }
+		blendRect(TOP, 0, 172, 256, 20, skin().panel, 200);
+		drawTextCentered(TOP, 128, 176, "Up/Down choose   A change   B back", SMALL, skin().dimText);
 
-		gradientV(BOTTOM, 0, 0, 256, 192, T->bgBottom, T->bgTop);
+		gradientV(BOTTOM, 0, 0, 256, 192, skin().backgroundBottom, skin().backgroundTop);
 		for (int i = 0; i < S_COUNT; i++) {
 			int y = 4 + i * 23;
 			bool on = i == item;
-			fillRoundRect(BOTTOM, 6, y, 244, 21, 6, on ? T->accent : T->panel);
-			u16 c = on ? T->onAccent : T->text;
+			fillRoundRect(BOTTOM, 6, y, 244, 21, 6, on ? skin().accent : skin().panel);
+			u16 c = on ? skin().onAccent : skin().text;
 			drawText(BOTTOM, 14, y + 4, labels[i], SMALL, c);
 			if (!values[i].empty())
 				drawText(BOTTOM, 242 - textWidth(values[i].c_str(), SMALL), y + 4, values[i].c_str(), SMALL, c);
@@ -458,11 +433,6 @@ static void settingsMenu(void) {
 		if (pick < 0) continue;
 		waitRelease();
 		switch (pick) {
-		case S_THEME:
-			settings.theme = (settings.theme + 1) % themeCount;
-			T = &themes[settings.theme];
-			saveSettings();
-			break;
 		case S_CPU:
 			settings.fastCpu = !settings.fastCpu;
 			if (isDSiMode()) setCpuClock(settings.fastCpu);
@@ -1028,7 +998,9 @@ int main(int argc, char** argv) {
 		while (pmMainLoop()) swiWaitForVBlank();
 		return 0;
 	}
-	T = &themes[settings.theme % themeCount];
+	// The settings are read by now, so the saved look can be picked. Nothing
+	// has been shown yet (both screens are still white).
+	useSkin(settings.skin);
 
 	// When a game or app exits, come back to this menu (not /BOOT.NDS)
 	struct stat st;
